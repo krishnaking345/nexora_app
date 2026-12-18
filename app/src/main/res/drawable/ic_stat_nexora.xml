@@ -1,0 +1,13 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Monochrome white stylized N for Android status-bar notifications -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M5,4H8.6L15.4,14.2V4H19V20H15.4L8.6,9.8V20H5V4Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M19.8,4.2m-1.4,0a1.4,1.4 0,1 1,2.8 0a1.4,1.4 0,1 1,-2.8 0" />
+</vector>

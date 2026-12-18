@@ -542,3 +542,185 @@ test("User favourites and visits stay isolated to owner; batch category+website 
   });
   await assertSucceeds(batch.commit());
 });
+
+test("App updates enforce strict GitHub APK URLs, manage_settings RBAC, and server-only delivery stats", async () => {
+  await seedCatalogAndStaff();
+  const ts = past(5000);
+  const anon = testEnv.unauthenticatedContext().firestore();
+  const alice = userDb(ALICE_UID);
+  const mod = userDb(CONTENT_MOD_UID, "moderator@example.com");
+  const admin = userDb(FULL_ADMIN_UID, "teamadmin@example.com");
+  const owner = bootstrapAdminDb();
+
+  const validApkUrl = "https://github.com/nexora-org/nexora-android/releases/download/v1.1.0/nexora-v1.1.0.apk";
+  const latestApkUrl = "https://github.com/nexora-org/nexora-android/releases/latest/download/nexora.apk";
+
+  // Seed one active update (with server-written delivery stats) and one inactive draft
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("app_updates").doc("rel_active").set({
+      versionName: "1.1.0",
+      versionCode: 2,
+      releaseNotes: "Performance improvements and security updates.",
+      downloadUrl: validApkUrl,
+      releaseDate: ts,
+      updateType: "important",
+      isActive: true,
+      createdByUid: OWNER_ADMIN_UID,
+      createdAt: ts,
+      updatedAt: ts,
+      notificationTargetCount: 10,
+      notificationSentCount: 9,
+      notificationFailureCount: 1,
+      invalidTokensRemoved: 0,
+      dispatchCount: 1,
+      lastNotifiedAt: ts,
+      lastNotifiedByUid: OWNER_ADMIN_UID,
+      lastNotifiedByEmail: BOOTSTRAP_ADMIN_EMAIL,
+    });
+    await db.collection("app_updates").doc("rel_draft").set({
+      versionName: "1.2.0",
+      versionCode: 3,
+      releaseNotes: "Upcoming staging build draft.",
+      downloadUrl: latestApkUrl,
+      releaseDate: ts,
+      updateType: "normal",
+      isActive: false,
+      createdByUid: OWNER_ADMIN_UID,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  // Unauthenticated cannot read
+  await assertFails(anon.collection("app_updates").where("isActive", "==", true).get());
+  await assertFails(anon.collection("app_updates").doc("rel_active").get());
+
+  // Regular user can read ONLY active updates
+  await assertSucceeds(alice.collection("app_updates").where("isActive", "==", true).get());
+  await assertSucceeds(alice.collection("app_updates").doc("rel_active").get());
+  await assertFails(alice.collection("app_updates").get());
+  await assertFails(alice.collection("app_updates").doc("rel_draft").get());
+
+  const makePayload = (uid, overrides = {}) => ({
+    versionName: "1.3.0",
+    versionCode: 4,
+    releaseNotes: "Added new discovery improvements and bug fixes.",
+    downloadUrl: validApkUrl,
+    releaseDate: ts,
+    updateType: "normal",
+    isActive: true,
+    createdByUid: uid,
+    createdAt: ts,
+    updatedAt: ts,
+    ...overrides,
+  });
+
+  // Regular user and content-only moderator cannot create/update/delete updates
+  await assertFails(alice.collection("app_updates").doc("u1").set(makePayload(ALICE_UID)));
+  await assertFails(mod.collection("app_updates").doc("u2").set(makePayload(CONTENT_MOD_UID)));
+  await assertFails(mod.collection("app_updates").doc("rel_active").update({ isActive: false, updatedAt: past() }));
+  await assertFails(mod.collection("app_updates").doc("rel_draft").delete());
+
+  // Invalid download URLs rejected even for Super Admin
+  for (const badUrl of [
+    "http://github.com/nexora-org/nexora/releases/download/v1.0/app.apk",
+    "https://evil.example.com/nexora-org/nexora/releases/download/v1.0/app.apk",
+    "https://github.com/nexora-org/nexora/releases/download/v1.0/app.zip",
+    "https://github.com/nexora-org/nexora/releases/download/v1.0/app.apk?token=abc",
+    "https://github.com/nexora-org/nexora/releases/download/../app.apk",
+    "https://github.com/nexora-org/nexora/releases/download/v1.0/%2e%2e/app.apk",
+    "https://github.com/nexora-org/nexora/raw/main/app.apk",
+  ]) {
+    await assertFails(owner.collection("app_updates").doc("bad_url").set(makePayload(OWNER_ADMIN_UID, { downloadUrl: badUrl })));
+  }
+
+  // Invalid updateType / versionCode / forged delivery stats rejected
+  await assertFails(owner.collection("app_updates").doc("bad_type").set(makePayload(OWNER_ADMIN_UID, { updateType: "forced" })));
+  await assertFails(owner.collection("app_updates").doc("bad_code").set(makePayload(OWNER_ADMIN_UID, { versionCode: 0 })));
+  await assertFails(owner.collection("app_updates").doc("forged_stats").set(makePayload(OWNER_ADMIN_UID, { notificationSentCount: 999 })));
+
+  // Valid create by Super Admin and admin with manage_settings succeeds
+  await assertSucceeds(owner.collection("app_updates").doc("rel_new").set(makePayload(OWNER_ADMIN_UID, { downloadUrl: latestApkUrl, updateType: "critical" })));
+  await assertSucceeds(admin.collection("app_updates").doc("rel_admin").set(makePayload(FULL_ADMIN_UID, { versionName: "1.3.1", versionCode: 5 })));
+
+  // Updating release metadata on an already-notified release preserves server stats and succeeds
+  await assertSucceeds(owner.collection("app_updates").doc("rel_active").update({ isActive: false, updatedAt: past() }));
+  // Mutating server-only delivery stats from client SDK is strictly rejected
+  await assertFails(owner.collection("app_updates").doc("rel_active").update({ notificationSentCount: 500, updatedAt: past() }));
+  await assertFails(owner.collection("app_updates").doc("rel_active").update({ dispatchCount: 2, updatedAt: past() }));
+  await assertFails(owner.collection("app_updates").doc("rel_active").update({ lastNotifiedAt: past(), updatedAt: past() }));
+  await assertFails(owner.collection("app_updates").doc("rel_active").update({ releaseDate: past(), updatedAt: past() }));
+
+  // Client can write app_update CRUD log, but CANNOT forge UPDATE_NOTIFICATION_SENT
+  await assertSucceeds(
+    owner.collection("activity_logs").doc("upd_created").set({
+      adminUid: OWNER_ADMIN_UID,
+      adminEmail: BOOTSTRAP_ADMIN_EMAIL,
+      adminRole: "super_admin",
+      action: "UPDATE_CREATED",
+      targetType: "app_update",
+      targetId: "rel_new",
+      summary: "Published v1.3.0 (build 4)",
+      createdAt: ts,
+    })
+  );
+  await assertFails(
+    owner.collection("activity_logs").doc("forged_push").set({
+      adminUid: OWNER_ADMIN_UID,
+      adminEmail: BOOTSTRAP_ADMIN_EMAIL,
+      adminRole: "super_admin",
+      action: "UPDATE_NOTIFICATION_SENT",
+      targetType: "app_update",
+      targetId: "rel_new",
+      summary: "Forged push broadcast",
+      createdAt: ts,
+    })
+  );
+
+  // Admin with manage_settings can delete
+  await assertSucceeds(admin.collection("app_updates").doc("rel_draft").delete());
+});
+
+test("FCM device_tokens are strictly isolated to the owning user (even Super Admins cannot read/write)", async () => {
+  await seedCatalogAndStaff();
+  const ts = past(5000);
+  const alice = userDb(ALICE_UID);
+  const bob = userDb(BOB_UID);
+  const owner = bootstrapAdminDb();
+  const tokenId = "a1b2c3d4e5f60718293a4b5c6d7e8f901234567890abcdef1234567890abcdef";
+  const tokenDoc = {
+    token: "fcm_sample_registration_token_1234567890abcdef",
+    platform: "android",
+    appVersionCode: 1,
+    appVersionName: "1.0",
+    notificationsEnabled: true,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  // Owner can register, read, list, refresh, and remove own token
+  const aliceRef = alice.collection("users").doc(ALICE_UID).collection("device_tokens").doc(tokenId);
+  await assertSucceeds(aliceRef.set(tokenDoc));
+  await assertSucceeds(aliceRef.get());
+  await assertSucceeds(alice.collection("users").doc(ALICE_UID).collection("device_tokens").get());
+  await assertSucceeds(aliceRef.update({ notificationsEnabled: false, appVersionCode: 2, updatedAt: past() }));
+
+  // Invalid platform / ghost field / short token / platform mutation rejected
+  await assertFails(aliceRef.update({ platform: "web", updatedAt: past() }));
+  await assertFails(alice.collection("users").doc(ALICE_UID).collection("device_tokens").doc("bad1").set({ ...tokenDoc, platform: "ios" }));
+  await assertFails(alice.collection("users").doc(ALICE_UID).collection("device_tokens").doc("bad2").set({ ...tokenDoc, token: "short" }));
+  await assertFails(alice.collection("users").doc(ALICE_UID).collection("device_tokens").doc("bad3").set({ ...tokenDoc, extra: true }));
+
+  // Other users AND even Super Admin cannot get, list, update, or delete Alice's token
+  await assertFails(bob.collection("users").doc(ALICE_UID).collection("device_tokens").doc(tokenId).get());
+  await assertFails(bob.collection("users").doc(ALICE_UID).collection("device_tokens").get());
+  await assertFails(bob.collection("users").doc(ALICE_UID).collection("device_tokens").doc("bob_tok").set(tokenDoc));
+  await assertFails(owner.collection("users").doc(ALICE_UID).collection("device_tokens").doc(tokenId).get());
+  await assertFails(owner.collection("users").doc(ALICE_UID).collection("device_tokens").get());
+  await assertFails(owner.collection("users").doc(ALICE_UID).collection("device_tokens").doc(tokenId).delete());
+
+  // Owner can delete on sign-out
+  await assertSucceeds(aliceRef.delete());
+});
+

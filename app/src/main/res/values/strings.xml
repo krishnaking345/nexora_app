@@ -25,4 +25,15 @@
     <string name="admin_management_title">Admin Management</string>
     <!-- Public HTTPS base URL of the deployed nexoraAdminApi Cloud Function (leave empty until deployed). -->
     <string name="admin_api_base_url" translatable="false"></string>
+
+    <!-- App Updates & Push Notifications -->
+    <string name="update_notification_channel_id" translatable="false">nexora_app_updates</string>
+    <string name="update_notification_channel_name">App Updates</string>
+    <string name="update_notification_channel_desc">Alerts when a new official NEXORA version is released on GitHub.</string>
+    <string name="app_update_title">App Update</string>
+    <string name="app_update_download_apk">Download APK</string>
+    <string name="app_update_later">Update Later</string>
+    <string name="app_update_check_title">App Updates &amp; Notifications</string>
+    <string name="app_update_invalid_url">This release does not have a verified GitHub HTTPS APK download link.</string>
+    <string name="app_update_download_started">Opening official GitHub APK download in your browser.</string>
 </resources>

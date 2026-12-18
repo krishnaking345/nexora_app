@@ -9,11 +9,14 @@ import com.example.data.firebase.AdminPermission
 import com.example.data.firebase.AdminRecordModel
 import com.example.data.firebase.AdminRole
 import com.example.data.firebase.AppSettingsModel
+import com.example.data.firebase.AppUpdateModel
 import com.example.data.firebase.AuthSessionInfo
 import com.example.data.firebase.CategoryModel
 import com.example.data.firebase.FirebaseConstants
+import com.example.data.firebase.GithubReleaseUrlValidator
 import com.example.data.firebase.NotificationModel
 import com.example.data.firebase.RoleChangeRequest
+import com.example.data.firebase.UpdateType
 import com.example.data.firebase.UserFavouriteModel
 import com.example.data.firebase.UserProfileModel
 import com.example.data.firebase.UserVisitModel
@@ -24,6 +27,7 @@ import com.example.data.firebase.isBootstrapSuperAdminEmail
 import com.example.data.firebase.isRoleAuditLog
 import com.example.data.local.SeedData
 import com.example.data.repository.NexoraAdminRepository
+import com.example.data.repository.NexoraUpdateRepository
 import com.google.firebase.Timestamp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +58,7 @@ enum class AdminSection(val label: String) {
     ADMIN_MANAGEMENT("Admin Management"),
     CONTENT("Content"),
     NOTIFICATIONS("Notifications"),
+    APP_UPDATES("App Updates"),
     SETTINGS("App Settings"),
     ACTIVITY_LOGS("Activity Logs"),
     PROFILE("Admin Profile")
@@ -111,6 +116,8 @@ data class AdminDashboardUiState(
     val adminCount: Int = 0,
     val moderatorCount: Int = 0,
     val notifications: List<NotificationModel> = emptyList(),
+    val appUpdates: List<AppUpdateModel> = emptyList(),
+    val activeAppUpdate: AppUpdateModel? = null,
     val activityLogs: List<ActivityLogModel> = emptyList(),
     val roleChangeLogs: List<ActivityLogModel> = emptyList(),
     val totalUsers: Int = 0,
@@ -142,6 +149,7 @@ data class AdminDashboardUiState(
 @OptIn(ExperimentalCoroutinesApi::class)
 class AdminViewModel(
     private val adminRepository: NexoraAdminRepository,
+    private val updateRepository: NexoraUpdateRepository,
     val session: AuthSessionInfo,
     val isBootstrapAdmin: Boolean
 ) : ViewModel() {
@@ -190,7 +198,10 @@ class AdminViewModel(
                     )
                 )
             }
-            .onEach { adminRepository.setCurrentActorRole(it.role) }
+            .onEach {
+                adminRepository.setCurrentActorRole(it.role)
+                updateRepository.setCurrentActorRole(it.role)
+            }
             .stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.Eagerly,
@@ -204,6 +215,7 @@ class AdminViewModel(
 
     init {
         adminRepository.setCurrentActorRole(initialRole)
+        updateRepository.setCurrentActorRole(initialRole)
         viewModelScope.launch {
             if (isBootstrapAdmin) {
                 adminRepository.bootstrapSuperAdminIfConfigured().onFailure { err ->
@@ -333,11 +345,26 @@ class AdminViewModel(
         )
     }
 
+    private val appUpdatesStream: Flow<List<AppUpdateModel>> =
+        accessStateFlow
+            .map { it.canManageSettings }
+            .distinctUntilChanged()
+            .flatMapLatest { canManageSettings ->
+                if (!canManageSettings) {
+                    flowOf(emptyList())
+                } else {
+                    updateRepository.observeAllAppUpdates(adminUid)
+                        .safeAdminStream("app updates", emptyList())
+                        .onStart { emit(emptyList()) }
+                }
+            }
+
     private val logsAndUserActivityFlow = combine(
         logsStream,
-        selectedUserActivityStream
-    ) { logs, (favs, visits) ->
-        LogsAndActivity(logs, favs, visits)
+        selectedUserActivityStream,
+        appUpdatesStream
+    ) { logs, (favs, visits), appUpdates ->
+        LogsAndActivity(logs, favs, visits, appUpdates)
     }
 
     private val controlFlow = combine(
@@ -500,6 +527,8 @@ class AdminViewModel(
             adminCount = adminCount,
             moderatorCount = moderatorCount,
             notifications = core.notifications,
+            appUpdates = logsData.appUpdates,
+            activeAppUpdate = logsData.appUpdates.firstOrNull { it.isActive },
             activityLogs = logs,
             roleChangeLogs = roleChangeLogs,
             totalUsers = core.users.size,
@@ -827,6 +856,81 @@ class AdminViewModel(
         }
     }
 
+    fun saveAppUpdate(
+        id: String?,
+        versionName: String,
+        versionCode: Int,
+        releaseNotes: String,
+        downloadUrl: String,
+        updateType: UpdateType,
+        isActive: Boolean,
+        onSuccess: () -> Unit
+    ) {
+        val cleanVersion = GithubReleaseUrlValidator.normalizeVersionName(versionName)
+        val successMsg = when {
+            id.isNullOrBlank() && isActive -> "Published NEXORA v$cleanVersion (Build $versionCode)."
+            id.isNullOrBlank() -> "Saved draft release v$cleanVersion."
+            else -> "Updated NEXORA v$cleanVersion."
+        }
+        runMutation(successMessage = successMsg, onSuccess = onSuccess) {
+            updateRepository.saveAppUpdate(
+                id = id,
+                rawVersionName = versionName,
+                versionCode = versionCode,
+                rawReleaseNotes = releaseNotes,
+                rawDownloadUrl = downloadUrl,
+                updateType = updateType,
+                isActive = isActive
+            )
+        }
+    }
+
+    fun toggleAppUpdateActive(update: AppUpdateModel, active: Boolean) {
+        runMutation(
+            successMessage = if (active) {
+                "Activated ${update.formattedVersion}."
+            } else {
+                "Deactivated ${update.formattedVersion}."
+            }
+        ) {
+            updateRepository.toggleAppUpdateActive(update, active)
+        }
+    }
+
+    fun deleteAppUpdate(update: AppUpdateModel) {
+        runMutation(successMessage = "Deleted release ${update.formattedVersion}.") {
+            updateRepository.deleteAppUpdate(update)
+        }
+    }
+
+    fun sendAppUpdateNotification(updateId: String, onSuccess: () -> Unit) {
+        if (!accessStateFlow.value.canManageSettings) {
+            _errorMessage.value = "You need the Manage Settings permission to send update notifications."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            val result = updateRepository.notifyAppUpdate(updateId)
+            _isBusy.value = false
+            result.onSuccess { res ->
+                val summary = if (res.targetCount == 0) {
+                    res.message.ifBlank { "No eligible registered Android devices to notify." }
+                } else {
+                    "Sent to ${res.sentCount}/${res.targetCount} device(s)" +
+                        (if (res.failureCount > 0) " (${res.failureCount} failed)" else "") +
+                        (if (res.invalidTokensRemoved > 0) ", ${res.invalidTokensRemoved} stale removed" else "") +
+                        "."
+                }
+                _feedbackMessage.value = summary
+                onSuccess()
+            }.onFailure { err ->
+                _errorMessage.value = err.message?.takeIf { it.isNotBlank() }
+                    ?: "Could not send app update notification."
+            }
+        }
+    }
+
     private fun runMutation(
         successMessage: String,
         onSuccess: () -> Unit = {},
@@ -871,7 +975,8 @@ class AdminViewModel(
     private data class LogsAndActivity(
         val logs: List<ActivityLogModel>,
         val favourites: List<UserFavouriteModel>,
-        val visits: List<UserVisitModel>
+        val visits: List<UserVisitModel>,
+        val appUpdates: List<AppUpdateModel>
     )
 
     private data class ControlState(
@@ -916,6 +1021,7 @@ class AdminViewModel(
                 allowed += AdminSection.NOTIFICATIONS
             }
             if (role.isSuperAdmin || AdminPermission.MANAGE_SETTINGS in permissions) {
+                allowed += AdminSection.APP_UPDATES
                 allowed += AdminSection.SETTINGS
             }
             if (role.isSuperAdmin || AdminPermission.VIEW_LOGS in permissions) {

@@ -171,10 +171,16 @@ fun onGoogleSignInClicked(
 fun signOutFromFirebase(
     credentialManager: CredentialManager,
     scope: CoroutineScope,
+    beforeSignOut: suspend () -> Unit = {},
     onSignOutComplete: () -> Unit = {}
 ) {
     scope.launch {
         withContext(NonCancellable) {
+            try {
+                beforeSignOut()
+            } catch (e: Exception) {
+                Log.w(AUTH_TAG, "Pre-sign-out cleanup skipped: ${e.javaClass.simpleName}")
+            }
             try {
                 credentialManager.clearCredentialState(ClearCredentialStateRequest())
             } catch (e: Exception) {

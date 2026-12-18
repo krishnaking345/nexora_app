@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.OnlinePrediction
 import androidx.compose.material.icons.rounded.PersonSearch
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -97,12 +98,14 @@ import com.example.R
 import com.example.data.auth.isBootstrapAdminSession
 import com.example.data.firebase.AdminBackendClient
 import com.example.data.firebase.AdminRole
+import com.example.data.firebase.AppUpdateModel
 import com.example.data.firebase.CategoryModel
 import com.example.data.firebase.NotificationModel
 import com.example.data.firebase.RoleChangeRequest
 import com.example.data.firebase.WebsiteModel
 import com.example.data.local.ThemeMode
 import com.example.data.repository.NexoraAdminRepository
+import com.example.data.repository.NexoraUpdateRepository
 import com.example.ui.components.SkyGlassCard
 import com.example.ui.components.rememberPrefersReducedMotion
 import com.example.ui.state.AdminDashboardUiState
@@ -136,6 +139,7 @@ private val adminNavItems = listOf(
     AdminNavItem(AdminSection.ADMIN_MANAGEMENT, "Admin Management", Icons.Rounded.Shield),
     AdminNavItem(AdminSection.CONTENT, "Content", Icons.Rounded.Language),
     AdminNavItem(AdminSection.NOTIFICATIONS, "Notifications", Icons.Rounded.Campaign),
+    AdminNavItem(AdminSection.APP_UPDATES, "App Updates", Icons.Rounded.SystemUpdate),
     AdminNavItem(AdminSection.SETTINGS, "App Settings", Icons.Rounded.Settings),
     AdminNavItem(AdminSection.ACTIVITY_LOGS, "Activity Logs", Icons.Rounded.History),
     AdminNavItem(AdminSection.PROFILE, "Admin Profile", Icons.Rounded.AccountCircle)
@@ -197,6 +201,10 @@ fun AdminPortalRoute(
             initializer {
                 AdminViewModel(
                     adminRepository = NexoraAdminRepository(
+                        db = firestore,
+                        backendClient = backendClient
+                    ),
+                    updateRepository = NexoraUpdateRepository(
                         db = firestore,
                         backendClient = backendClient
                     ),
@@ -317,6 +325,9 @@ private fun AdminDashboardScreen(
     var showCategoryDialog by remember { mutableStateOf(false) }
     var editingNotification by remember { mutableStateOf<NotificationModel?>(null) }
     var showNotificationDialog by remember { mutableStateOf(false) }
+    var editingAppUpdate by remember { mutableStateOf<AppUpdateModel?>(null) }
+    var showAppUpdateDialog by remember { mutableStateOf(false) }
+    var pendingSendPushUpdate by remember { mutableStateOf<AppUpdateModel?>(null) }
     var roleEditorTarget by remember { mutableStateOf<RoleEditorTarget?>(null) }
     var pendingRoleChange by remember { mutableStateOf<RoleChangeRequest?>(null) }
 
@@ -487,6 +498,21 @@ private fun AdminDashboardScreen(
                                 onToggleActive = adminViewModel::toggleNotificationActive,
                                 onDeleteNotification = adminViewModel::deleteNotification
                             )
+                            AdminSection.APP_UPDATES -> AdminAppUpdatesSection(
+                                state = state,
+                                onPublishNew = {
+                                    editingAppUpdate = null
+                                    showAppUpdateDialog = true
+                                },
+                                onEditUpdate = {
+                                    editingAppUpdate = it
+                                    showAppUpdateDialog = true
+                                },
+                                onToggleActive = adminViewModel::toggleAppUpdateActive,
+                                onDeleteUpdate = adminViewModel::deleteAppUpdate,
+                                onRequestSendPush = { pendingSendPushUpdate = it },
+                                onCopyMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+                            )
                             AdminSection.SETTINGS -> AdminSettingsSection(
                                 currentSettings = mainState.settings,
                                 isBusy = state.isBusy,
@@ -616,6 +642,39 @@ private fun AdminDashboardScreen(
                     active = active,
                     onSuccess = { showNotificationDialog = false }
                 )
+            }
+        )
+    }
+
+    if (showAppUpdateDialog) {
+        AppUpdateEditorDialog(
+            initial = editingAppUpdate,
+            isBusy = state.isBusy,
+            onDismiss = { showAppUpdateDialog = false },
+            onSave = { versionName, versionCode, releaseNotes, downloadUrl, updateType, isActive ->
+                adminViewModel.saveAppUpdate(
+                    id = editingAppUpdate?.id,
+                    versionName = versionName,
+                    versionCode = versionCode,
+                    releaseNotes = releaseNotes,
+                    downloadUrl = downloadUrl,
+                    updateType = updateType,
+                    isActive = isActive,
+                    onSuccess = { showAppUpdateDialog = false }
+                )
+            }
+        )
+    }
+
+    pendingSendPushUpdate?.let { targetUpdate ->
+        ConfirmSendUpdatePushDialog(
+            update = targetUpdate,
+            isBusy = state.isBusy,
+            onDismiss = { pendingSendPushUpdate = null },
+            onConfirm = {
+                adminViewModel.sendAppUpdateNotification(targetUpdate.id) {
+                    pendingSendPushUpdate = null
+                }
             }
         )
     }

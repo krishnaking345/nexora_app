@@ -4,21 +4,33 @@ const { onRequest } = require("firebase-functions/v2/https");
 const { initializeApp, getApps } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
+const { getMessaging } = require("firebase-admin/messaging");
 const { HttpError, createRoleService } = require("./roleService");
+const { createUpdateService } = require("./updateService");
 
 const DEFAULT_DATABASE_ID = "ai-studio-android-novaindi-a76a397a-8066-4ed4-8888-0df49cab73ed";
 const DEFAULT_BOOTSTRAP_EMAIL = "sayamlalharvans@gmail.com";
 
 const app = getApps().length > 0 ? getApps()[0] : initializeApp();
 const auth = getAuth(app);
+const messaging = getMessaging(app);
 const databaseId = (process.env.FIRESTORE_DATABASE_ID || DEFAULT_DATABASE_ID).trim();
 const db = getFirestore(app, databaseId);
+const bootstrapEmail = process.env.BOOTSTRAP_SUPER_ADMIN_EMAIL || DEFAULT_BOOTSTRAP_EMAIL;
 
 const roleService = createRoleService({
   db,
   auth,
   serverTimestamp: () => FieldValue.serverTimestamp(),
-  bootstrapSuperAdminEmail: process.env.BOOTSTRAP_SUPER_ADMIN_EMAIL || DEFAULT_BOOTSTRAP_EMAIL,
+  bootstrapSuperAdminEmail: bootstrapEmail,
+});
+
+const updateService = createUpdateService({
+  db,
+  messaging,
+  serverTimestamp: () => FieldValue.serverTimestamp(),
+  increment: (n) => FieldValue.increment(n),
+  bootstrapSuperAdminEmail: bootstrapEmail,
 });
 
 function getAllowedOrigins() {
@@ -101,7 +113,7 @@ exports.nexoraAdminApi = onRequest(
   {
     region: "asia-south1",
     maxInstances: 20,
-    timeoutSeconds: 30,
+    timeoutSeconds: 60,
     // Handle CORS explicitly using the ALLOWED_ORIGINS allowlist (never wildcard '*').
     cors: false,
   },
@@ -162,6 +174,16 @@ exports.nexoraAdminApi = onRequest(
           role: "user",
           permissions: [],
           reason: body.reason,
+        });
+        res.status(200).json(result);
+        return;
+      }
+
+      if (route === "/v1/admin/updates/notify") {
+        assertAllowedKeys(body, ["updateId"]);
+        const result = await updateService.notifyAppUpdate({
+          caller,
+          updateId: body.updateId,
         });
         res.status(200).json(result);
         return;

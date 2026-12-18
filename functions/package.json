@@ -8,7 +8,7 @@
     "node": "20"
   },
   "scripts": {
-    "test": "node --test roleService.test.js",
+    "test": "node --test roleService.test.js updateService.test.js",
     "deploy": "firebase deploy --only functions --project gen-lang-client-0773615650"
   },
   "dependencies": {

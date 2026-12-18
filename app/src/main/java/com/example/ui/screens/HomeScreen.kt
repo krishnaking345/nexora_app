@@ -76,6 +76,7 @@ import com.example.data.firebase.CategoryModel
 import com.example.data.local.ThemeMode
 import com.example.ui.components.AnimatedRevealItem
 import com.example.ui.components.AnimatedSkyGlassBackground
+import com.example.ui.components.AppUpdateBanner
 import com.example.ui.components.CursorGlowContainer
 import com.example.ui.components.FeaturedSpotlightCard
 import com.example.ui.components.FloatingGlassBubbles
@@ -111,6 +112,10 @@ fun HomeScreen(
     onOpenAdminClick: () -> Unit,
     onOpenNotificationsClick: () -> Unit = {},
     onOpenMobileMenuClick: () -> Unit = {},
+    showUpdateBanner: Boolean = false,
+    onOpenUpdateScreen: () -> Unit = {},
+    onDownloadUpdateClick: () -> Unit = {},
+    onDismissUpdateClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val lowEnd = state.preferences.lowEndPerformanceMode
@@ -184,6 +189,20 @@ fun HomeScreen(
                             )
                         }
                     }
+                }
+            }
+
+            val bannerUpdate = state.availableUpdate
+            if (showUpdateBanner && bannerUpdate != null) {
+                item(key = "app_update_banner_${bannerUpdate.id}", contentType = "update_banner") {
+                    AppUpdateBanner(
+                        update = bannerUpdate,
+                        lowEndMode = lowEnd,
+                        onDownloadClick = onDownloadUpdateClick,
+                        onViewDetailsClick = onOpenUpdateScreen,
+                        onLaterClick = onDismissUpdateClick,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
                 }
             }
 

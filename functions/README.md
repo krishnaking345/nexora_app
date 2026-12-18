@@ -33,6 +33,7 @@ Every endpoint requires:
 | `/v1/admin/bootstrap` | `{}` | Initializes or upgrades the verified bootstrap Super Admin's `/admins/{uid}` record and custom claims (idempotent). |
 | `/v1/admin/roles/set` | `{ "targetUid": "...", "role": "super_admin" \| "admin" \| "moderator" \| "user", "permissions"?: ["..."], "reason"?: "..." }` | Atomically updates role and permissions in a Firestore transaction, protects the last Super Admin and primary owner, blocks self-modification, writes an immutable audit log, and syncs Auth custom claims (revoking refresh tokens on demotion or permission removal). |
 | `/v1/admin/roles/revoke` | `{ "targetUid": "...", "reason"?: "..." }` | Convenience alias to demote a staff member back to `user` and remove their `/admins/{uid}` record. |
+| `/v1/admin/updates/notify` | `{ "updateId": "..." }` | Requires Super Admin or `manage_settings`. Sends an FCM push notification to all registered Android device tokens (with notifications enabled) for an active `app_updates/{updateId}` release, deduplicates tokens, prunes stale registrations, records delivery stats on the update document, and writes an `UPDATE_NOTIFICATION_SENT` audit log. |
 
 ### Valid Permission Keys
 - `manage_users`

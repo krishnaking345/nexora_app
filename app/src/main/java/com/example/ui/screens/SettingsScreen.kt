@@ -27,11 +27,15 @@ import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -57,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.firebase.AdminRole
 import com.example.data.local.ThemeMode
@@ -64,9 +69,11 @@ import com.example.data.security.UrlValidator
 import com.example.ui.components.AnimatedRevealItem
 import com.example.ui.components.SkyGlassCard
 import com.example.ui.components.rememberPrefersReducedMotion
+import com.example.ui.components.updateTypeAccent
 import com.example.ui.performance.LocalDisplayPerformanceProfile
 import com.example.ui.state.NovaMainUiState
 import com.example.ui.theme.PureWhite
+import com.example.ui.theme.SkyAmber
 import com.example.ui.theme.SkyBluePrimary
 import com.example.ui.theme.SkyBorderTint
 import com.example.ui.theme.SkyMistTint
@@ -82,6 +89,9 @@ fun SettingsScreen(
     onClearRecentVisits: () -> Unit,
     onOpenAdminDashboard: () -> Unit,
     onSignOut: () -> Unit,
+    notificationsEnabled: Boolean = false,
+    onOpenAppUpdates: () -> Unit = {},
+    onRequestNotifications: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showSignOutDialog by remember { mutableStateOf(false) }
@@ -307,6 +317,124 @@ fun SettingsScreen(
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp)
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // App Updates & Notifications Card
+            item {
+                AnimatedRevealItem(index = 2, reducedMotion = reducedMotion) {
+                    val available = state.availableUpdate
+                    val cardAccent = available?.let { updateTypeAccent(it.parsedType) } ?: SkyBluePrimary
+                    val installedLabel = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})"
+                    SkyGlassCard(
+                        shape = RoundedCornerShape(24.dp),
+                        lowEndMode = lowEnd,
+                        accentColor = cardAccent
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SystemUpdate,
+                                    contentDescription = null,
+                                    tint = if (available != null) cardAccent else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.app_update_check_title),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Installed: $installedLabel",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                AdminStatusPill(
+                                    label = if (available != null) {
+                                        "Update: ${available.formattedVersion}"
+                                    } else {
+                                        "Up to Date"
+                                    },
+                                    accent = if (available != null) cardAccent else SkySuccess
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = onOpenAppUpdates,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (available != null) cardAccent.copy(alpha = 0.65f) else SkyBorderTint
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("settings_check_updates_button")
+                            ) {
+                                Text(if (available != null) "View Update Details" else "Check / View Updates")
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (notificationsEnabled) {
+                                        Icons.Rounded.NotificationsActive
+                                    } else {
+                                        Icons.Rounded.NotificationsOff
+                                    },
+                                    contentDescription = null,
+                                    tint = if (notificationsEnabled) SkySuccess else SkyAmber,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Release Push Alerts",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = if (notificationsEnabled) {
+                                            "Enabled — you'll be alerted when new NEXORA APKs ship."
+                                        } else {
+                                            "Off — enable to receive new release alerts on this device."
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                TextButton(
+                                    onClick = onRequestNotifications,
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("settings_notifications_button")
+                                ) {
+                                    Text(if (notificationsEnabled) "Manage" else "Enable")
+                                }
                             }
                         }
                     }

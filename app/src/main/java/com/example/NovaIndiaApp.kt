@@ -7,6 +7,7 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.example.data.local.PreferencesManager
+import com.example.data.notifications.NexoraNotificationHelper
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.Dispatchers
 
@@ -18,6 +19,11 @@ class NovaIndiaApp : Application(), ImageLoaderFactory {
      */
     val firestore: FirebaseFirestore by lazy {
         FirebaseFirestore.getInstance(getString(R.string.firestore_database_id))
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        NexoraNotificationHelper.ensureChannels(this)
     }
 
     override fun newImageLoader(): ImageLoader {

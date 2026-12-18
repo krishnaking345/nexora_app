@@ -614,6 +614,7 @@ internal fun AdminActivityLogsSection(
         "category" to "Categories",
         "user" to "Users",
         "notification" to "Notices",
+        "app_update" to "Updates",
         "settings" to "Settings",
         "admin" to "Admins",
         "directory" to "Directory"

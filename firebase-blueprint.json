@@ -136,7 +136,7 @@
         "adminEmail": { "type": "string", "description": "Email of the staff member performing the action." },
         "adminRole": { "type": "string", "enum": ["super_admin", "admin", "moderator"], "description": "Role of the acting staff member." },
         "action": { "type": "string", "description": "Short action code (e.g., ROLE_PROMOTED, ROLE_DEMOTED, WEBSITE_CREATED, USER_SUSPENDED)." },
-        "targetType": { "type": "string", "enum": ["website", "category", "user", "notification", "settings", "directory", "admin"], "description": "Target entity type." },
+        "targetType": { "type": "string", "enum": ["website", "category", "user", "notification", "settings", "directory", "admin", "app_update"], "description": "Target entity type." },
         "targetId": { "type": "string", "description": "Target document identifier." },
         "targetEmail": { "type": "string", "description": "Optional target user email recorded on backend role-change audits." },
         "previousRole": { "type": "string", "enum": ["super_admin", "admin", "moderator", "user"], "description": "Optional previous role before a backend role change." },
@@ -146,6 +146,47 @@
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of the action." }
       },
       "required": ["adminUid", "adminEmail", "action", "targetType", "targetId", "summary", "createdAt"]
+    },
+    "AppUpdate": {
+      "title": "AppUpdate",
+      "description": "Published NEXORA Android release pointing to an official GitHub Release APK. Notification delivery statistics are written strictly by the Firebase Admin SDK backend.",
+      "type": "object",
+      "properties": {
+        "versionName": { "type": "string", "description": "Human-readable release version name (e.g., 1.1.0, 1-32 characters)." },
+        "versionCode": { "type": "integer", "description": "Monotonic Android versionCode integer used to detect newer releases." },
+        "releaseNotes": { "type": "string", "description": "Release details and changelog (4-4000 characters)." },
+        "downloadUrl": { "type": "string", "description": "Strict HTTPS GitHub Release APK download URL ending in .apk." },
+        "releaseDate": { "type": "string", "format": "date-time", "description": "Server timestamp when the release was published." },
+        "updateType": { "type": "string", "enum": ["normal", "important", "critical"], "description": "Severity level governing in-app announcement prominence (never force-installs or locks out the app)." },
+        "isActive": { "type": "boolean", "description": "Whether this release is currently visible to end users." },
+        "createdByUid": { "type": "string", "description": "UID of the administrator (or github-actions) who published the release." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." },
+        "notificationTargetCount": { "type": "integer", "description": "Server-managed count of targeted Android device tokens in the latest push." },
+        "notificationSentCount": { "type": "integer", "description": "Server-managed count of accepted FCM deliveries in the latest push." },
+        "notificationFailureCount": { "type": "integer", "description": "Server-managed count of failed FCM deliveries in the latest push." },
+        "invalidTokensRemoved": { "type": "integer", "description": "Server-managed count of stale tokens pruned in the latest push." },
+        "dispatchCount": { "type": "integer", "description": "Server-managed total number of push broadcasts sent for this release." },
+        "lastNotifiedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of the most recent push notification broadcast." },
+        "lastNotifiedByUid": { "type": "string", "description": "Server-managed UID of the admin who triggered the last push broadcast." },
+        "lastNotifiedByEmail": { "type": "string", "description": "Server-managed email of the admin who triggered the last push broadcast." }
+      },
+      "required": ["versionName", "versionCode", "releaseNotes", "downloadUrl", "releaseDate", "updateType", "isActive", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "DeviceToken": {
+      "title": "DeviceToken",
+      "description": "Per-user Android FCM registration token keyed by its SHA-256 hex digest. Strictly isolated to the owning user; read server-side only by Cloud Functions via Admin SDK.",
+      "type": "object",
+      "properties": {
+        "token": { "type": "string", "description": "Firebase Cloud Messaging device registration token." },
+        "platform": { "type": "string", "enum": ["android"], "description": "Client platform identifier." },
+        "appVersionCode": { "type": "integer", "description": "Installed Android versionCode when registered." },
+        "appVersionName": { "type": "string", "description": "Installed Android versionName when registered." },
+        "notificationsEnabled": { "type": "boolean", "description": "Whether OS notifications are enabled on this device." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of first token registration." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last token refresh." }
+      },
+      "required": ["token", "platform", "appVersionCode", "appVersionName", "notificationsEnabled", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -169,6 +210,10 @@
       "schema": { "$ref": "#/entities/UserVisit" },
       "description": "Per-user recently visited website history."
     },
+    "/users/{userId}/device_tokens/{tokenId}": {
+      "schema": { "$ref": "#/entities/DeviceToken" },
+      "description": "Per-user FCM registration tokens for Android push notifications (owner-only client access)."
+    },
     "/admins/{adminUid}": {
       "schema": { "$ref": "#/entities/AdminRecord" },
       "description": "Server-protected administrator authorization registry."
@@ -184,6 +229,10 @@
     "/activity_logs/{logId}": {
       "schema": { "$ref": "#/entities/ActivityLog" },
       "description": "Immutable audit trail of admin actions."
+    },
+    "/app_updates/{updateId}": {
+      "schema": { "$ref": "#/entities/AppUpdate" },
+      "description": "Published NEXORA GitHub APK releases and server-managed FCM delivery stats."
     }
   }
 }

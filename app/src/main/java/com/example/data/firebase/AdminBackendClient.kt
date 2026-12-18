@@ -43,7 +43,7 @@ class AdminBackendClient(
     val isConfigured: Boolean = configuredBaseUrl.isNotEmpty()
 
     suspend fun bootstrapSuperAdmin(): Result<RoleChangeResult> {
-        val result = postJson(PATH_BOOTSTRAP, JSONObject())
+        val result = postJsonObject(PATH_BOOTSTRAP, JSONObject()).map(::parseRoleChangeResult)
         result.onSuccess { res ->
             if (res.changed) {
                 try {
@@ -86,7 +86,7 @@ class AdminBackendClient(
                 put("reason", cleanReason)
             }
         }
-        return postJson(PATH_SET_ROLE, payload)
+        return postJsonObject(PATH_SET_ROLE, payload).map(::parseRoleChangeResult)
     }
 
     suspend fun revokeAdmin(
@@ -104,10 +104,21 @@ class AdminBackendClient(
                 put("reason", cleanReason)
             }
         }
-        return postJson(PATH_REVOKE_ROLE, payload)
+        return postJsonObject(PATH_REVOKE_ROLE, payload).map(::parseRoleChangeResult)
     }
 
-    private suspend fun postJson(path: String, payload: JSONObject): Result<RoleChangeResult> {
+    suspend fun notifyAppUpdate(updateId: String): Result<UpdateNotifyResult> {
+        val cleanId = updateId.trim()
+        if (!UrlValidator.isValidDocumentId(cleanId)) {
+            return Result.failure(IllegalArgumentException("Invalid app update ID."))
+        }
+        val payload = JSONObject().apply {
+            put("updateId", cleanId)
+        }
+        return postJsonObject(PATH_NOTIFY_UPDATE, payload).map(::parseUpdateNotifyResult)
+    }
+
+    private suspend fun postJsonObject(path: String, payload: JSONObject): Result<JSONObject> {
         if (!isConfigured) {
             return Result.failure(
                 IllegalStateException(
@@ -116,7 +127,7 @@ class AdminBackendClient(
             )
         }
         val user = auth.currentUser
-            ?: return Result.failure(IllegalStateException("You must be signed in to manage admin roles."))
+            ?: return Result.failure(IllegalStateException("You must be signed in to perform this admin action."))
 
         return try {
             val idToken = user.getIdToken(false).await().token
@@ -144,9 +155,9 @@ class AdminBackendClient(
                         val message = serverError.ifEmpty {
                             when (response.code) {
                                 401 -> "Your session expired or was revoked. Please sign in again."
-                                403 -> "Only a verified Super Admin can perform this action."
-                                404 -> "The target account or backend endpoint was not found."
-                                409 -> "This role change conflicts with a protection rule."
+                                403 -> "You do not have permission to perform this backend action."
+                                404 -> "The requested record or backend endpoint was not found."
+                                409 -> "This action conflicts with a protection rule."
                                 in 300..399 -> "Backend endpoint returned an unexpected redirect. Verify admin_api_base_url."
                                 else -> "Admin backend error (HTTP ${response.code})."
                             }
@@ -160,7 +171,7 @@ class AdminBackendClient(
                         return@withContext Result.failure(IllegalStateException(msg))
                     }
 
-                    Result.success(parseRoleChangeResult(json))
+                    Result.success(json)
                 }
             }
         } catch (e: CancellationException) {
@@ -173,7 +184,7 @@ class AdminBackendClient(
         } catch (e: Exception) {
             Log.w(TAG, "Admin backend request failed for $path: ${e.javaClass.simpleName}")
             Result.failure(
-                IllegalStateException(e.message?.takeIf { it.isNotBlank() } ?: "Admin role request failed.")
+                IllegalStateException(e.message?.takeIf { it.isNotBlank() } ?: "Admin backend request failed.")
             )
         }
     }
@@ -205,17 +216,36 @@ class AdminBackendClient(
         )
     }
 
+    private fun parseUpdateNotifyResult(json: JSONObject): UpdateNotifyResult {
+        val target = json.optInt("targetCount", 0)
+        val sent = json.optInt("sentCount", 0)
+        return UpdateNotifyResult(
+            updateId = json.optString("updateId", ""),
+            versionName = json.optString("versionName", ""),
+            versionCode = json.optInt("versionCode", 0),
+            targetCount = target,
+            sentCount = sent,
+            failureCount = json.optInt("failureCount", 0),
+            invalidTokensRemoved = json.optInt("invalidTokensRemoved", 0),
+            skippedDisabledCount = json.optInt("skippedDisabledCount", 0),
+            uniqueUserCount = json.optInt("uniqueUserCount", 0),
+            message = json.optString("message", "").trim()
+                .ifEmpty { "Notification delivered to $sent of $target device(s)." }
+        )
+    }
+
     companion object {
         private const val TAG = "AdminBackendClient"
         private const val PATH_BOOTSTRAP = "/v1/admin/bootstrap"
         private const val PATH_SET_ROLE = "/v1/admin/roles/set"
         private const val PATH_REVOKE_ROLE = "/v1/admin/roles/revoke"
+        private const val PATH_NOTIFY_UPDATE = "/v1/admin/updates/notify"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         private val defaultHttpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(25, TimeUnit.SECONDS)
+                .readTimeout(45, TimeUnit.SECONDS)
                 .writeTimeout(15, TimeUnit.SECONDS)
                 .followRedirects(false)
                 .followSslRedirects(false)

@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.PersonOff
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -104,6 +105,7 @@ internal fun AdminOverviewSection(
     val canManageUsers = state.hasPermission(AdminPermission.MANAGE_USERS)
     val canManageContent = state.hasPermission(AdminPermission.MANAGE_CONTENT)
     val canManageNotifications = state.hasPermission(AdminPermission.MANAGE_NOTIFICATIONS)
+    val canManageSettings = state.hasPermission(AdminPermission.MANAGE_SETTINGS)
     val canViewLogs = state.hasPermission(AdminPermission.VIEW_LOGS)
 
     val metrics = remember(
@@ -111,6 +113,7 @@ internal fun AdminOverviewSection(
         canManageUsers,
         canManageContent,
         canManageNotifications,
+        canManageSettings,
         state.totalUsers,
         state.activeUsers24h.size,
         state.activeUsers7d.size,
@@ -123,7 +126,9 @@ internal fun AdminOverviewSection(
         state.categories.size,
         state.featuredWebsitesCount,
         state.activeNotificationsCount,
-        state.notifications.size
+        state.notifications.size,
+        state.activeAppUpdate?.versionName,
+        state.appUpdates.size
     ) {
         buildList {
             if (canManageUsers) {
@@ -149,6 +154,18 @@ internal fun AdminOverviewSection(
             }
             if (canManageNotifications) {
                 add(KpiMetric("Live Notices", "${state.activeNotificationsCount}", "${state.notifications.size} total", Icons.Rounded.Campaign, SkyAmber, AdminSection.NOTIFICATIONS))
+            }
+            if (canManageSettings) {
+                add(
+                    KpiMetric(
+                        label = "App Updates",
+                        value = state.activeAppUpdate?.formattedVersion?.take(10) ?: "None",
+                        subtitle = "${state.appUpdates.size} release${if (state.appUpdates.size == 1) "" else "s"}",
+                        icon = Icons.Rounded.SystemUpdate,
+                        accent = SkyBluePrimary,
+                        targetSection = AdminSection.APP_UPDATES
+                    )
+                )
             }
         }
     }

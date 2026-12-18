@@ -20,5 +20,11 @@ debug.keystore
 *-debug.log
 functions/node_modules/
 functions/.env
+*.jks
+*.keystore
+*.p12
+*.pk8
+service-account*.json
+firebase-adminsdk*.json
 
 

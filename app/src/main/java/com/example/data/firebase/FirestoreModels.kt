@@ -13,15 +13,18 @@ object FirebaseConstants {
     const val DEPLOY_FUNCTIONS_COMMAND =
         "firebase deploy --only functions --project gen-lang-client-0773615650"
     const val TARGET_ADMIN = "admin"
+    const val TARGET_APP_UPDATE = "app_update"
 
     const val COLLECTION_CATEGORIES = "categories"
     const val COLLECTION_WEBSITES = "websites"
     const val COLLECTION_USERS = "users"
     const val SUBCOLLECTION_FAVOURITES = "favourites"
     const val SUBCOLLECTION_VISITS = "visits"
+    const val SUBCOLLECTION_DEVICE_TOKENS = "device_tokens"
     const val COLLECTION_ADMINS = "admins"
     const val COLLECTION_NOTIFICATIONS = "notifications"
     const val COLLECTION_APP_SETTINGS = "app_settings"
+    const val COLLECTION_APP_UPDATES = "app_updates"
     const val COLLECTION_ACTIVITY_LOGS = "activity_logs"
 
     const val DOC_SETTINGS_GLOBAL = "global"
@@ -32,6 +35,10 @@ object FirebaseConstants {
     const val SEVERITY_INFO = "info"
     const val SEVERITY_UPDATE = "update"
     const val SEVERITY_ALERT = "alert"
+
+    const val UPDATE_TYPE_NORMAL = "normal"
+    const val UPDATE_TYPE_IMPORTANT = "important"
+    const val UPDATE_TYPE_CRITICAL = "critical"
 
     const val ACTIVE_WINDOW_24H_MS = 24L * 60L * 60L * 1000L
     const val ACTIVE_WINDOW_7D_MS = 7L * 24L * 60L * 60L * 1000L

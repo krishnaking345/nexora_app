@@ -1,16 +1,20 @@
 package com.example.ui.state
 
+import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.auth.isBootstrapAdminSession
 import com.example.data.firebase.AdminPermission
 import com.example.data.firebase.AdminRecordModel
 import com.example.data.firebase.AdminRole
 import com.example.data.firebase.AppSettingsModel
+import com.example.data.firebase.AppUpdateModel
 import com.example.data.firebase.AuthSessionInfo
 import com.example.data.firebase.CategoryModel
+import com.example.data.firebase.GithubReleaseUrlValidator
 import com.example.data.firebase.NotificationModel
 import com.example.data.firebase.UserProfileModel
 import com.example.data.firebase.UserVisitModel
@@ -20,6 +24,7 @@ import com.example.data.firebase.friendlyFirestoreMessage
 import com.example.data.local.ThemeMode
 import com.example.data.local.UserPreferences
 import com.example.data.repository.NexoraFirestoreRepository
+import com.example.data.repository.NexoraUpdateRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -58,6 +63,8 @@ data class NovaMainUiState(
     val favourites: List<WebsiteUiModel> = emptyList(),
     val recentlyVisited: List<WebsiteUiModel> = emptyList(),
     val notifications: List<NotificationModel> = emptyList(),
+    val latestActiveUpdate: AppUpdateModel? = null,
+    val availableUpdate: AppUpdateModel? = null,
     val settings: AppSettingsModel = AppSettingsModel(),
     val userProfile: UserProfileModel? = null,
     val ownAdminRecord: AdminRecordModel? = null,
@@ -76,6 +83,7 @@ data class NovaMainUiState(
 
 class NovaViewModel(
     private val repository: NexoraFirestoreRepository,
+    private val updateRepository: NexoraUpdateRepository,
     val session: AuthSessionInfo
 ) : ViewModel() {
 
@@ -153,6 +161,16 @@ class NovaViewModel(
             }
             .onStart { emit(bootstrapAdmin to null) }
 
+    private val activeUpdatesStream: Flow<List<AppUpdateModel>> =
+        updateRepository.observeActiveAppUpdates(uid)
+            .catch { error ->
+                val fsError = findFirestoreException(error)
+                if (fsError == null && error is CancellationException) throw error
+                Log.w(TAG, "Error checking active app updates", fsError ?: error)
+                emit(emptyList())
+            }
+            .onStart { emit(emptyList()) }
+
     private val catalogSnapshotFlow: Flow<CatalogSnapshot> = combine(
         categoriesStream,
         websitesStream,
@@ -200,14 +218,21 @@ class NovaViewModel(
 
     private val accountSnapshotFlow: Flow<AccountSnapshot> = combine(
         notificationsStream,
+        activeUpdatesStream,
         settingsStream,
         profileStream,
         adminRecordStream
-    ) { notifications, settings, profile, (adminLoaded, adminRecord) ->
+    ) { notifications, activeUpdates, settings, profile, (adminLoaded, adminRecord) ->
         val resolvedRole = AdminRole.fromAdminRecord(adminRecord, bootstrapAdmin)
         val resolvedPermissions = AdminPermission.resolve(adminRecord, bootstrapAdmin)
+        val latestUpdate = activeUpdates.firstOrNull()
+        val availableUpdate = latestUpdate?.takeIf {
+            GithubReleaseUrlValidator.isNewerThanInstalled(it, BuildConfig.VERSION_CODE)
+        }
         AccountSnapshot(
             notifications = notifications,
+            latestActiveUpdate = latestUpdate,
+            availableUpdate = availableUpdate,
             settings = settings,
             userProfile = profile,
             ownAdminRecord = adminRecord,
@@ -273,6 +298,8 @@ class NovaViewModel(
             favourites = catalog.favourites,
             recentlyVisited = catalog.recentlyVisited,
             notifications = account.notifications,
+            latestActiveUpdate = account.latestActiveUpdate,
+            availableUpdate = account.availableUpdate,
             settings = account.settings,
             userProfile = account.userProfile,
             ownAdminRecord = account.ownAdminRecord,
@@ -362,6 +389,30 @@ class NovaViewModel(
         }
     }
 
+    fun dismissUpdateLater(versionCode: Int) {
+        if (versionCode <= 0) return
+        viewModelScope.launch {
+            repository.setDismissedUpdateVersionCode(versionCode)
+        }
+    }
+
+    fun markNotificationPromptShown() {
+        viewModelScope.launch {
+            repository.setNotificationPromptShown(true)
+        }
+    }
+
+    fun syncFcmToken(context: Context) {
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            updateRepository.registerDeviceFcmToken(appContext)
+        }
+    }
+
+    suspend fun unregisterFcmToken() {
+        updateRepository.unregisterCurrentDeviceFcmToken()
+    }
+
     fun clearFeedback() {
         _feedbackMessage.value = null
         _errorMessage.value = null
@@ -381,6 +432,8 @@ class NovaViewModel(
 
     private data class AccountSnapshot(
         val notifications: List<NotificationModel>,
+        val latestActiveUpdate: AppUpdateModel?,
+        val availableUpdate: AppUpdateModel?,
         val settings: AppSettingsModel,
         val userProfile: UserProfileModel?,
         val ownAdminRecord: AdminRecordModel?,

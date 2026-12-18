@@ -350,6 +350,12 @@ class NexoraFirestoreRepository(
     suspend fun setLowEndPerformanceMode(enabled: Boolean) =
         preferencesManager.setLowEndPerformanceMode(enabled)
 
+    suspend fun setDismissedUpdateVersionCode(versionCode: Int) =
+        preferencesManager.setDismissedUpdateVersionCode(versionCode)
+
+    suspend fun setNotificationPromptShown(shown: Boolean) =
+        preferencesManager.setNotificationPromptShown(shown)
+
     suspend fun addSearchQuery(query: String) = preferencesManager.addSearchQuery(query)
 
     suspend fun clearSearchHistory() = preferencesManager.clearSearchHistory()

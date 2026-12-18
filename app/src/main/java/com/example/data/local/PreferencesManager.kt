@@ -6,6 +6,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -28,7 +29,9 @@ enum class ThemeMode(val label: String) {
 data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.LIGHT,
     val lowEndPerformanceMode: Boolean = false,
-    val recentSearches: List<String> = emptyList()
+    val recentSearches: List<String> = emptyList(),
+    val dismissedUpdateVersionCode: Int = 0,
+    val notificationPromptShown: Boolean = false
 )
 
 class PreferencesManager(private val context: Context) {
@@ -36,6 +39,8 @@ class PreferencesManager(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val LOW_END_MODE = booleanPreferencesKey("low_end_mode")
         val RECENT_SEARCHES = stringPreferencesKey("recent_searches")
+        val DISMISSED_UPDATE_VERSION_CODE = intPreferencesKey("dismissed_update_version_code")
+        val NOTIFICATION_PROMPT_SHOWN = booleanPreferencesKey("notification_prompt_shown")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -50,7 +55,9 @@ class PreferencesManager(private val context: Context) {
         UserPreferences(
             themeMode = mode,
             lowEndPerformanceMode = lowEnd,
-            recentSearches = searches
+            recentSearches = searches,
+            dismissedUpdateVersionCode = prefs[Keys.DISMISSED_UPDATE_VERSION_CODE] ?: 0,
+            notificationPromptShown = prefs[Keys.NOTIFICATION_PROMPT_SHOWN] ?: false
         )
     }
 
@@ -63,6 +70,21 @@ class PreferencesManager(private val context: Context) {
     suspend fun setLowEndPerformanceMode(enabled: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[Keys.LOW_END_MODE] = enabled
+        }
+    }
+
+    suspend fun setDismissedUpdateVersionCode(versionCode: Int) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.DISMISSED_UPDATE_VERSION_CODE] ?: 0
+            if (versionCode > current) {
+                prefs[Keys.DISMISSED_UPDATE_VERSION_CODE] = versionCode
+            }
+        }
+    }
+
+    suspend fun setNotificationPromptShown(shown: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.NOTIFICATION_PROMPT_SHOWN] = shown
         }
     }
 

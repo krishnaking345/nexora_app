@@ -36,6 +36,15 @@ service cloud.firestore {
       return url is string && url.size() >= 10 && url.size() <= maxLen && url.matches('^https://[^\\s]+$');
     }
 
+    function isValidGithubReleaseApkUrl(url) {
+      return url is string &&
+             url.size() >= 40 &&
+             url.size() <= 500 &&
+             url.matches('^https://github\\.com/[a-zA-Z0-9][a-zA-Z0-9_\\.\\-]*/[a-zA-Z0-9][a-zA-Z0-9_\\.\\-]*/releases/(download/[^\\s?#\\\\/]+/[^\\s?#\\\\/]+|latest/download/[^\\s?#\\\\/]+)\\.apk$') &&
+             !url.matches('.*\\.\\..*') &&
+             !url.matches('.*%2[eEfF].*');
+    }
+
     // --- Role-Based Access Control (Authoritative /admins Registry + Verified Bootstrap Owner) ---
     // Note: Auth custom claims are NEVER trusted directly in Firestore rules; roles and permissions
     // are read from the trusted /admins/{uid} collection, which is writable ONLY by the
@@ -167,6 +176,38 @@ service cloud.firestore {
              isValidTimestamp(data.updatedAt);
     }
 
+    function isValidAppUpdate(data) {
+      return data.versionName is string && data.versionName.size() >= 1 && data.versionName.size() <= 32 &&
+             data.versionName.matches('^[a-zA-Z0-9][a-zA-Z0-9._\\- +]*$') &&
+             data.versionCode is int && data.versionCode >= 1 && data.versionCode <= 1000000000 &&
+             data.releaseNotes is string && data.releaseNotes.size() >= 4 && data.releaseNotes.size() <= 4000 &&
+             isValidGithubReleaseApkUrl(data.downloadUrl) &&
+             isValidTimestamp(data.releaseDate) &&
+             data.updateType in ['normal', 'important', 'critical'] &&
+             data.isActive is bool &&
+             isValidId(data.createdByUid) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt) &&
+             (!('notificationTargetCount' in data) || (data.notificationTargetCount is int && data.notificationTargetCount >= 0)) &&
+             (!('notificationSentCount' in data) || (data.notificationSentCount is int && data.notificationSentCount >= 0)) &&
+             (!('notificationFailureCount' in data) || (data.notificationFailureCount is int && data.notificationFailureCount >= 0)) &&
+             (!('invalidTokensRemoved' in data) || (data.invalidTokensRemoved is int && data.invalidTokensRemoved >= 0)) &&
+             (!('dispatchCount' in data) || (data.dispatchCount is int && data.dispatchCount >= 0)) &&
+             (!('lastNotifiedAt' in data) || data.lastNotifiedAt == null || data.lastNotifiedAt is timestamp) &&
+             (!('lastNotifiedByUid' in data) || data.lastNotifiedByUid == null || (data.lastNotifiedByUid is string && data.lastNotifiedByUid.size() <= 128)) &&
+             (!('lastNotifiedByEmail' in data) || data.lastNotifiedByEmail == null || (data.lastNotifiedByEmail is string && data.lastNotifiedByEmail.size() <= 160));
+    }
+
+    function isValidDeviceToken(data) {
+      return data.token is string && data.token.size() >= 20 && data.token.size() <= 4096 && !data.token.matches('.*\\s.*') &&
+             data.platform == 'android' &&
+             data.appVersionCode is int && data.appVersionCode >= 1 && data.appVersionCode <= 1000000000 &&
+             data.appVersionName is string && data.appVersionName.size() >= 1 && data.appVersionName.size() <= 32 &&
+             data.notificationsEnabled is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
     function isClientBlockedAuditLog(data) {
       return data.targetType == 'admin' ||
              data.action in [
@@ -177,7 +218,8 @@ service cloud.firestore {
                'PERMISSIONS_UPDATED',
                'ADMIN_GRANTED',
                'ADMIN_REVOKED',
-               'SUPER_ADMIN_BOOTSTRAPPED'
+               'SUPER_ADMIN_BOOTSTRAPPED',
+               'UPDATE_NOTIFICATION_SENT'
              ];
     }
 
@@ -186,7 +228,7 @@ service cloud.firestore {
              data.adminEmail is string && data.adminEmail.size() >= 3 && data.adminEmail.size() <= 160 &&
              (!('adminRole' in data) || data.adminRole == null || (data.adminRole is string && data.adminRole in ['super_admin', 'admin', 'moderator'])) &&
              data.action is string && data.action.size() >= 2 && data.action.size() <= 60 &&
-             data.targetType is string && data.targetType in ['website', 'category', 'user', 'notification', 'settings', 'directory'] &&
+             data.targetType is string && data.targetType in ['website', 'category', 'user', 'notification', 'settings', 'directory', 'app_update'] &&
              data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
              data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 240 &&
              isValidTimestamp(data.createdAt) &&
@@ -311,6 +353,27 @@ service cloud.firestore {
 
         allow delete: if isValidId(websiteId) && isOwner(userId);
       }
+
+      // Per-user FCM device notification tokens (strictly owner-isolated; never client-readable by other users or admins)
+      match /device_tokens/{tokenId} {
+        allow get: if isValidId(tokenId) && isOwner(userId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(tokenId) &&
+                         incoming().keys().hasAll(['token', 'platform', 'appVersionCode', 'appVersionName', 'notificationsEnabled', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['token', 'platform', 'appVersionCode', 'appVersionName', 'notificationsEnabled', 'createdAt', 'updatedAt']) &&
+                         isValidDeviceToken(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(tokenId) &&
+                         isValidDeviceToken(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().platform == existing().platform &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['token', 'appVersionCode', 'appVersionName', 'notificationsEnabled', 'updatedAt']);
+
+        allow delete: if isValidId(tokenId) && isOwner(userId);
+      }
     }
 
     // --- Admin & Moderator Authorization Registry ---
@@ -387,6 +450,33 @@ service cloud.firestore {
                        hasAdminPanelAccess();
 
       allow update, delete: if false;
+    }
+
+    // --- App Updates & GitHub APK Releases ---
+    // Publishing or editing APK download URLs requires Super Admin or the explicit manage_settings permission.
+    // Delivery statistics fields are server-only (updated exclusively by Cloud Functions via Admin SDK).
+    match /app_updates/{updateId} {
+      allow get: if isValidId(updateId) && isSignedIn() && ((resource != null && existing().isActive == true) || hasAdminPanelAccess());
+      allow list: if isSignedIn() && (resource.data.isActive == true || hasAdminPanelAccess());
+
+      allow create: if isSignedIn() &&
+                       isValidId(updateId) &&
+                       incoming().createdByUid == request.auth.uid &&
+                       incoming().keys().hasAll(['versionName', 'versionCode', 'releaseNotes', 'downloadUrl', 'releaseDate', 'updateType', 'isActive', 'createdByUid', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['versionName', 'versionCode', 'releaseNotes', 'downloadUrl', 'releaseDate', 'updateType', 'isActive', 'createdByUid', 'createdAt', 'updatedAt']) &&
+                       isValidAppUpdate(incoming()) &&
+                       hasPermission('manage_settings');
+
+      allow update: if isSignedIn() &&
+                       isValidId(updateId) &&
+                       isValidAppUpdate(incoming()) &&
+                       incoming().createdByUid == existing().createdByUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().releaseDate == existing().releaseDate &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['versionName', 'versionCode', 'releaseNotes', 'downloadUrl', 'updateType', 'isActive', 'updatedAt']) &&
+                       hasPermission('manage_settings');
+
+      allow delete: if isSignedIn() && isValidId(updateId) && hasPermission('manage_settings');
     }
   }
 }

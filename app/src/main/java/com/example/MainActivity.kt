@@ -1,10 +1,15 @@
 package com.example
 
+import android.Manifest
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -48,9 +53,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -64,7 +71,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -75,14 +86,20 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.data.auth.authStateFlow
+import com.example.data.auth.findActivity
 import com.example.data.auth.signOutFromFirebase
 import com.example.data.auth.toSessionInfo
 import com.example.data.firebase.AuthSessionInfo
 import com.example.data.firebase.FirebaseConstants
+import com.example.data.firebase.GithubReleaseUrlValidator
+import com.example.data.firebase.UpdateType
 import com.example.data.local.ThemeMode
 import com.example.data.local.UserPreferences
+import com.example.data.notifications.NexoraNotificationHelper
 import com.example.data.repository.NexoraFirestoreRepository
+import com.example.data.repository.NexoraUpdateRepository
 import com.example.ui.components.AnimatedSkyGlassBackground
+import com.example.ui.components.AppUpdatePromptDialog
 import com.example.ui.components.FloatingGlassBubbles
 import com.example.ui.components.NexoraMenuDestination
 import com.example.ui.components.NexoraMobileMenuSheet
@@ -95,6 +112,7 @@ import com.example.ui.performance.LocalDisplayPerformanceProfile
 import com.example.ui.performance.rememberAdaptivePerformanceProfile
 import com.example.ui.screens.AccountStatusGateScreen
 import com.example.ui.screens.AdminPortalRoute
+import com.example.ui.screens.AppUpdateScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CategoriesScreen
 import com.example.ui.screens.HomeScreen
@@ -111,6 +129,9 @@ import com.example.ui.theme.SkyBorderTint
 import com.example.ui.theme.SoftBlueAccent
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 private object NovaRoutes {
@@ -119,6 +140,7 @@ private object NovaRoutes {
     const val LIBRARY = "library"
     const val SETTINGS = "settings"
     const val ADMIN = "admin"
+    const val APP_UPDATE = "app_update"
 }
 
 private val topDestinations = listOf(
@@ -153,8 +175,14 @@ private val topDestinations = listOf(
 )
 
 class MainActivity : ComponentActivity() {
+    private val _pendingOpenUpdate = MutableStateFlow(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null && NexoraNotificationHelper.shouldOpenAppUpdate(intent)) {
+            _pendingOpenUpdate.value = true
+            NexoraNotificationHelper.clearOpenAppUpdateExtras(intent)
+        }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(
                 android.graphics.Color.TRANSPARENT,
@@ -167,13 +195,30 @@ class MainActivity : ComponentActivity() {
         )
         val app = application as NovaIndiaApp
         setContent {
-            NexoraAuthGateRoot(app = app)
+            NexoraAuthGateRoot(
+                app = app,
+                pendingOpenUpdate = _pendingOpenUpdate.asStateFlow(),
+                onConsumeOpenUpdate = { _pendingOpenUpdate.value = false }
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (NexoraNotificationHelper.shouldOpenAppUpdate(intent)) {
+            _pendingOpenUpdate.value = true
+            NexoraNotificationHelper.clearOpenAppUpdateExtras(intent)
         }
     }
 }
 
 @Composable
-private fun NexoraAuthGateRoot(app: NovaIndiaApp) {
+private fun NexoraAuthGateRoot(
+    app: NovaIndiaApp,
+    pendingOpenUpdate: StateFlow<Boolean>,
+    onConsumeOpenUpdate: () -> Unit
+) {
     val auth = remember { Firebase.auth }
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
     val prefs by app.preferencesManager.preferencesFlow.collectAsStateWithLifecycle(initialValue = UserPreferences())
@@ -209,6 +254,9 @@ private fun NexoraAuthGateRoot(app: NovaIndiaApp) {
                                             db = app.firestore,
                                             preferencesManager = app.preferencesManager
                                         ),
+                                        updateRepository = NexoraUpdateRepository(
+                                            db = app.firestore
+                                        ),
                                         session = session
                                     )
                                 }
@@ -217,7 +265,10 @@ private fun NexoraAuthGateRoot(app: NovaIndiaApp) {
                         AuthenticatedNexoraShell(
                             app = app,
                             viewModel = novaViewModel,
-                            session = session
+                            session = session,
+                            showSplash = showSplash,
+                            pendingOpenUpdate = pendingOpenUpdate,
+                            onConsumeOpenUpdate = onConsumeOpenUpdate
                         )
                     }
                 }
@@ -236,17 +287,35 @@ private fun NexoraAuthGateRoot(app: NovaIndiaApp) {
 private fun AuthenticatedNexoraShell(
     app: NovaIndiaApp,
     viewModel: NovaViewModel,
-    session: AuthSessionInfo
+    session: AuthSessionInfo,
+    showSplash: Boolean,
+    pendingOpenUpdate: StateFlow<Boolean>,
+    onConsumeOpenUpdate: () -> Unit
 ) {
     val mainState by viewModel.mainUiState.collectAsStateWithLifecycle()
+    val shouldOpenUpdate by pendingOpenUpdate.collectAsStateWithLifecycle()
     val reducedMotion = rememberPrefersReducedMotion(mainState.preferences.lowEndPerformanceMode)
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
     var showMobileMenu by rememberSaveable { mutableStateOf(false) }
     var showNotifications by rememberSaveable { mutableStateOf(false) }
     var inspectedWebsite by remember { mutableStateOf<WebsiteUiModel?>(null) }
+    var sessionDismissedUpdateCode by rememberSaveable { mutableIntStateOf(0) }
+    var sessionDialogDismissedCode by rememberSaveable { mutableIntStateOf(0) }
+    var notificationsEnabled by remember(context) {
+        mutableStateOf(NexoraNotificationHelper.areNotificationsEnabled(context))
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        notificationsEnabled = NexoraNotificationHelper.areNotificationsEnabled(context)
+        viewModel.markNotificationPromptShown()
+        viewModel.syncFcmToken(context)
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val navController = rememberNavController()
@@ -255,9 +324,15 @@ private fun AuthenticatedNexoraShell(
 
     val invalidUrlMsg = stringResource(R.string.invalid_url_message)
     val noBrowserMsg = stringResource(R.string.no_browser_message)
+    val invalidUpdateUrlMsg = stringResource(R.string.app_update_invalid_url)
+    val updateDownloadStartedMsg = stringResource(R.string.app_update_download_started)
 
     fun performSignOut() {
-        signOutFromFirebase(credentialManager = credentialManager, scope = scope)
+        signOutFromFirebase(
+            credentialManager = credentialManager,
+            scope = scope,
+            beforeSignOut = { viewModel.unregisterFcmToken() }
+        )
     }
 
     LaunchedEffect(mainState.feedbackMessage, mainState.errorMessage) {
@@ -289,6 +364,44 @@ private fun AuthenticatedNexoraShell(
             )
         }
         return
+    }
+
+    LaunchedEffect(session.uid) {
+        notificationsEnabled = NexoraNotificationHelper.areNotificationsEnabled(context)
+        viewModel.syncFcmToken(context)
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val nowEnabled = NexoraNotificationHelper.areNotificationsEnabled(context)
+                if (nowEnabled != notificationsEnabled) {
+                    notificationsEnabled = nowEnabled
+                    viewModel.syncFcmToken(context)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(session.uid, mainState.isLoaded, mainState.preferences.notificationPromptShown, showSplash) {
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !showSplash &&
+            mainState.isLoaded &&
+            !mainState.preferences.notificationPromptShown &&
+            !NexoraNotificationHelper.hasRuntimeNotificationPermission(context)
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    LaunchedEffect(shouldOpenUpdate) {
+        if (shouldOpenUpdate) {
+            navController.navigate(NovaRoutes.APP_UPDATE) { launchSingleTop = true }
+            onConsumeOpenUpdate()
+        }
     }
 
     fun navigateTopLevel(route: String) {
@@ -328,6 +441,58 @@ private fun AuthenticatedNexoraShell(
         openExternalUrl(item.website.url, recordWebsiteId = item.website.id)
     }
 
+    fun openGithubApkDownload(url: String) {
+        if (!GithubReleaseUrlValidator.isValid(url)) {
+            scope.launch { snackbarHostState.showSnackbar(invalidUpdateUrlMsg) }
+            return
+        }
+        openWebsiteInBrowser(
+            context = context,
+            url = url,
+            onInvalidUrl = { scope.launch { snackbarHostState.showSnackbar(invalidUpdateUrlMsg) } },
+            onNoBrowser = { scope.launch { snackbarHostState.showSnackbar(noBrowserMsg) } },
+            onLaunched = { scope.launch { snackbarHostState.showSnackbar(updateDownloadStartedMsg) } }
+        )
+    }
+
+    fun requestOrManageNotifications() {
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !NexoraNotificationHelper.hasRuntimeNotificationPermission(context)
+        ) {
+            val activity = context.findActivity()
+            val canShowPrompt = !mainState.preferences.notificationPromptShown ||
+                (activity != null && ActivityCompat.shouldShowRequestPermissionRationale(
+                    activity,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ))
+            if (canShowPrompt) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                NexoraNotificationHelper.openAppNotificationSettings(context)
+            }
+        } else {
+            NexoraNotificationHelper.openAppNotificationSettings(context)
+        }
+    }
+
+    val availableUpdate = mainState.availableUpdate
+    val isCriticalUpdate = availableUpdate?.parsedType == UpdateType.CRITICAL
+    val isUpdateDismissed = availableUpdate == null ||
+        sessionDismissedUpdateCode >= availableUpdate.versionCode ||
+        (!isCriticalUpdate && mainState.preferences.dismissedUpdateVersionCode >= availableUpdate.versionCode)
+
+    fun dismissAvailableUpdate(versionCode: Int?) {
+        val code = versionCode ?: availableUpdate?.versionCode ?: return
+        sessionDismissedUpdateCode = code
+        sessionDialogDismissedCode = code
+        if (!isCriticalUpdate) {
+            viewModel.dismissUpdateLater(code)
+        }
+    }
+
+    val hideNavChrome = currentRoute == NovaRoutes.ADMIN || currentRoute == NovaRoutes.APP_UPDATE
+
     val isDark = LocalIsSkyDarkTheme.current
     val frostedBarColor = if (isDark) NightOceanSurface.copy(alpha = 0.88f) else PureWhite.copy(alpha = 0.82f)
     val frostedBarBorder = if (isDark) SkyBluePrimary.copy(alpha = 0.35f) else SkyBorderTint
@@ -351,7 +516,7 @@ private fun AuthenticatedNexoraShell(
                 containerColor = Color.Transparent,
                 snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
                 bottomBar = {
-                    if (!useNavigationRail && currentRoute != NovaRoutes.ADMIN) {
+                    if (!useNavigationRail && !hideNavChrome) {
                         Surface(
                             color = frostedBarColor,
                             border = BorderStroke(1.dp, frostedBarBorder),
@@ -406,7 +571,7 @@ private fun AuthenticatedNexoraShell(
                         .fillMaxSize()
                         .padding(innerPadding)
                 ) {
-                    if (useNavigationRail && currentRoute != NovaRoutes.ADMIN) {
+                    if (useNavigationRail && !hideNavChrome) {
                         Surface(
                             color = frostedBarColor,
                             border = BorderStroke(1.dp, frostedBarBorder),
@@ -529,7 +694,17 @@ private fun AuthenticatedNexoraShell(
                                     navController.navigate(NovaRoutes.ADMIN) { launchSingleTop = true }
                                 },
                                 onOpenNotificationsClick = { showNotifications = true },
-                                onOpenMobileMenuClick = { showMobileMenu = true }
+                                onOpenMobileMenuClick = { showMobileMenu = true },
+                                showUpdateBanner = availableUpdate != null && !isUpdateDismissed,
+                                onOpenUpdateScreen = {
+                                    navController.navigate(NovaRoutes.APP_UPDATE) { launchSingleTop = true }
+                                },
+                                onDownloadUpdateClick = {
+                                    availableUpdate?.let { openGithubApkDownload(it.downloadUrl) }
+                                },
+                                onDismissUpdateClick = {
+                                    dismissAvailableUpdate(availableUpdate?.versionCode)
+                                }
                             )
                         }
 
@@ -574,7 +749,28 @@ private fun AuthenticatedNexoraShell(
                                 onOpenAdminDashboard = {
                                     navController.navigate(NovaRoutes.ADMIN) { launchSingleTop = true }
                                 },
-                                onSignOut = ::performSignOut
+                                onSignOut = ::performSignOut,
+                                notificationsEnabled = notificationsEnabled,
+                                onOpenAppUpdates = {
+                                    navController.navigate(NovaRoutes.APP_UPDATE) { launchSingleTop = true }
+                                },
+                                onRequestNotifications = ::requestOrManageNotifications
+                            )
+                        }
+
+                        composable(NovaRoutes.APP_UPDATE) {
+                            AppUpdateScreen(
+                                latestActiveUpdate = mainState.latestActiveUpdate,
+                                availableUpdate = mainState.availableUpdate,
+                                lowEndMode = mainState.preferences.lowEndPerformanceMode,
+                                onDownloadApk = ::openGithubApkDownload,
+                                onUpdateLater = { versionCode ->
+                                    if (versionCode != null) {
+                                        dismissAvailableUpdate(versionCode)
+                                    }
+                                    navController.popBackStack()
+                                },
+                                onBack = { navController.popBackStack() }
                             )
                         }
 
@@ -636,6 +832,32 @@ private fun AuthenticatedNexoraShell(
                     inspectedWebsite = null
                 },
                 onFavouriteClick = { viewModel.toggleFavourite(latestItem) }
+            )
+        }
+
+        val dialogUpdate = availableUpdate
+        if (
+            dialogUpdate != null &&
+            !isUpdateDismissed &&
+            sessionDialogDismissedCode < dialogUpdate.versionCode &&
+            !showSplash &&
+            currentRoute != NovaRoutes.APP_UPDATE &&
+            currentRoute != NovaRoutes.ADMIN &&
+            (dialogUpdate.parsedType == UpdateType.IMPORTANT || dialogUpdate.parsedType == UpdateType.CRITICAL)
+        ) {
+            AppUpdatePromptDialog(
+                update = dialogUpdate,
+                onDownloadClick = {
+                    sessionDialogDismissedCode = dialogUpdate.versionCode
+                    openGithubApkDownload(dialogUpdate.downloadUrl)
+                },
+                onViewDetailsClick = {
+                    sessionDialogDismissedCode = dialogUpdate.versionCode
+                    navController.navigate(NovaRoutes.APP_UPDATE) { launchSingleTop = true }
+                },
+                onLaterClick = {
+                    dismissAvailableUpdate(dialogUpdate.versionCode)
+                }
             )
         }
     }

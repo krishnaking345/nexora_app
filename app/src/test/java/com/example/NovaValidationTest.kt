@@ -119,4 +119,67 @@ class NovaValidationTest {
             )
         )
     }
+
+    @Test
+    fun githubReleaseUrlValidator_acceptsOnlyDirectGithubReleaseApks() {
+        val validTagged = "https://github.com/sayam/nexora/releases/download/v1.1.0/nexora-v1.1.0.apk"
+        val validLatest = "https://github.com/sayam/nexora/releases/latest/download/nexora-release.apk"
+        assertTrue(com.example.data.firebase.GithubReleaseUrlValidator.validateDownloadUrl(validTagged).isSuccess)
+        assertTrue(com.example.data.firebase.GithubReleaseUrlValidator.validateDownloadUrl("  $validLatest  ").isSuccess)
+        assertEquals("sayam/nexora", com.example.data.firebase.GithubReleaseUrlValidator.extractRepoSlug(validTagged))
+        assertEquals("nexora-v1.1.0.apk", com.example.data.firebase.GithubReleaseUrlValidator.extractApkFileName(validTagged))
+
+        val rejected = listOf(
+            "",
+            "http://github.com/sayam/nexora/releases/download/v1.1.0/nexora.apk",
+            "https://evil.com/sayam/nexora/releases/download/v1.1.0/nexora.apk",
+            "https://github.com.evil.com/sayam/nexora/releases/download/v1.1.0/nexora.apk",
+            "https://github.com/sayam/nexora/releases/download/v1.1.0/nexora.zip",
+            "https://github.com/sayam/nexora/releases/download/v1.1.0/nexora.apk?token=123",
+            "https://github.com/sayam/nexora/releases/download/v1.1.0/nexora.apk#frag",
+            "https://github.com/sayam/nexora/releases/download/v1.1.0/../secret.apk",
+            "https://github.com/sayam/nexora/releases/download/v1.1.0/%2e%2e/secret.apk",
+            "https://github.com/sayam/nexora/blob/main/nexora.apk",
+            "https://user:pass@github.com/sayam/nexora/releases/download/v1.1.0/nexora.apk"
+        )
+        rejected.forEach { bad ->
+            assertFalse("Expected rejection for $bad", com.example.data.firebase.GithubReleaseUrlValidator.isValid(bad))
+        }
+    }
+
+    @Test
+    fun appUpdateModels_validateVersionsTypesAndNewerCheck() {
+        assertEquals("1.2.0", com.example.data.firebase.GithubReleaseUrlValidator.normalizeVersionName("  v1.2.0 "))
+        assertTrue(com.example.data.firebase.GithubReleaseUrlValidator.validateVersionName("V2.0.1-beta+4").isSuccess)
+        assertTrue(com.example.data.firebase.GithubReleaseUrlValidator.validateVersionName("").isFailure)
+        assertTrue(com.example.data.firebase.GithubReleaseUrlValidator.validateVersionName("1.0/bad").isFailure)
+
+        assertEquals(com.example.data.firebase.UpdateType.NORMAL, com.example.data.firebase.UpdateType.fromKey(null))
+        assertEquals(com.example.data.firebase.UpdateType.IMPORTANT, com.example.data.firebase.UpdateType.fromKey("IMPORTANT"))
+        assertEquals(com.example.data.firebase.UpdateType.CRITICAL, com.example.data.firebase.UpdateType.fromKey("critical"))
+
+        val validUrl = "https://github.com/sayam/nexora/releases/download/v1.2.0/nexora-v1.2.0.apk"
+        val newerActive = com.example.data.firebase.AppUpdateModel(
+            versionName = "v1.2.0",
+            versionCode = 2,
+            downloadUrl = validUrl,
+            isActive = true
+        )
+        assertEquals("v1.2.0", newerActive.formattedVersion)
+        assertTrue(com.example.data.firebase.GithubReleaseUrlValidator.isNewerThanInstalled(newerActive, 1))
+        assertFalse(com.example.data.firebase.GithubReleaseUrlValidator.isNewerThanInstalled(newerActive, 2))
+        assertFalse(com.example.data.firebase.GithubReleaseUrlValidator.isNewerThanInstalled(newerActive.copy(isActive = false), 1))
+        assertFalse(com.example.data.firebase.GithubReleaseUrlValidator.isNewerThanInstalled(newerActive.copy(downloadUrl = "https://evil.com/a.apk"), 1))
+    }
+
+    @Test
+    fun notificationHelper_hashesFcmTokenDeterministically() {
+        val hashA = com.example.data.notifications.NexoraNotificationHelper.hashToken("sample-fcm-token-1234567890")
+        val hashB = com.example.data.notifications.NexoraNotificationHelper.hashToken("sample-fcm-token-1234567890")
+        val hashC = com.example.data.notifications.NexoraNotificationHelper.hashToken("sample-fcm-token-0987654321")
+        assertEquals(64, hashA.length)
+        assertTrue(hashA.matches(Regex("^[0-9a-f]{64}$")))
+        assertEquals(hashA, hashB)
+        assertFalse(hashA == hashC)
+    }
 }
