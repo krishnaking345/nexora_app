@@ -1,0 +1,349 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidHttpsUrl(url, maxLen) {
+      return url is string && url.size() >= 10 && url.size() <= maxLen && url.matches('^https://[^\\s]+$');
+    }
+
+    function isBootstrapAdmin() {
+      return isSignedIn() &&
+             request.auth.token.email_verified == true &&
+             request.auth.token.email == 'sayamlalharvans@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() ||
+             (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidCategory(data) {
+      return data.name is string && data.name.size() >= 2 && data.name.size() <= 40 &&
+             data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 48 && data.slug.matches('^[a-z0-9\\-]+$') &&
+             data.iconKey is string && data.iconKey.size() >= 2 && data.iconKey.size() <= 32 &&
+             data.accentHex is int &&
+             data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 9999 &&
+             data.defaultItem is bool &&
+             data.published is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidWebsite(data) {
+      return data.name is string && data.name.size() >= 2 && data.name.size() <= 60 &&
+             data.description is string && data.description.size() >= 8 && data.description.size() <= 240 &&
+             isValidHttpsUrl(data.url, 500) &&
+             isValidId(data.categoryId) &&
+             (!('logoUrl' in data) || data.logoUrl == null || isValidHttpsUrl(data.logoUrl, 600)) &&
+             data.accentHex is int &&
+             data.featured is bool &&
+             data.trending is bool &&
+             data.published is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidUserProfile(data) {
+      return data.uid is string && isValidId(data.uid) &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+             (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 600)) &&
+             data.accountStatus in ['active', 'suspended'] &&
+             (!('adminNotes' in data) || data.adminNotes == null || (data.adminNotes is string && data.adminNotes.size() <= 500)) &&
+             data.totalVisits is int && data.totalVisits >= 0 && data.totalVisits <= 10000000 &&
+             isValidTimestamp(data.lastActiveAt) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidUserFavourite(data) {
+      return isValidId(data.websiteId) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidUserVisit(data) {
+      return isValidId(data.websiteId) &&
+             data.visitCount is int && data.visitCount >= 1 && data.visitCount <= 10000000 &&
+             isValidTimestamp(data.lastVisitedAt) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidAdminRecord(data) {
+      return isValidId(data.uid) &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.roleLabel is string && data.roleLabel.size() >= 2 && data.roleLabel.size() <= 40 &&
+             isValidId(data.grantedByUid) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidNotification(data) {
+      return data.title is string && data.title.size() >= 2 && data.title.size() <= 80 &&
+             data.message is string && data.message.size() >= 4 && data.message.size() <= 400 &&
+             data.severity in ['info', 'update', 'alert'] &&
+             (!('actionUrl' in data) || data.actionUrl == null || isValidHttpsUrl(data.actionUrl, 500)) &&
+             data.active is bool &&
+             isValidId(data.createdByUid) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAppSettings(data) {
+      return data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 40 &&
+             data.tagline is string && data.tagline.size() <= 120 &&
+             data.welcomeMessage is string && data.welcomeMessage.size() <= 320 &&
+             data.announcementBanner is string && data.announcementBanner.size() <= 200 &&
+             data.announcementEnabled is bool &&
+             data.maintenanceMode is bool &&
+             data.maintenanceMessage is string && data.maintenanceMessage.size() <= 300 &&
+             isValidId(data.updatedByUid) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidActivityLog(data) {
+      return isValidId(data.adminUid) &&
+             data.adminEmail is string && data.adminEmail.size() >= 3 && data.adminEmail.size() <= 160 &&
+             data.action is string && data.action.size() >= 2 && data.action.size() <= 60 &&
+             data.targetType is string && data.targetType.size() >= 2 && data.targetType.size() <= 40 &&
+             data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
+             data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 240 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    // --- Shared Catalog: Categories ---
+    match /categories/{categoryId} {
+      allow get: if isValidId(categoryId) && isSignedIn() && ((resource != null && existing().published == true) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.published == true || isAdmin());
+
+      allow create: if isSignedIn() &&
+                       isValidId(categoryId) &&
+                       incoming().keys().hasAll(['name', 'slug', 'iconKey', 'accentHex', 'sortOrder', 'defaultItem', 'published', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['name', 'slug', 'iconKey', 'accentHex', 'sortOrder', 'defaultItem', 'published', 'createdAt', 'updatedAt']) &&
+                       isValidCategory(incoming()) &&
+                       isAdmin();
+
+      allow update: if isSignedIn() &&
+                       isValidId(categoryId) &&
+                       isValidCategory(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'slug', 'iconKey', 'accentHex', 'sortOrder', 'defaultItem', 'published', 'updatedAt']) &&
+                       isAdmin();
+
+      allow delete: if isSignedIn() && isValidId(categoryId) && isAdmin();
+    }
+
+    // --- Shared Catalog: Websites ---
+    match /websites/{websiteId} {
+      allow get: if isValidId(websiteId) && isSignedIn() && ((resource != null && existing().published == true) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.published == true || isAdmin());
+
+      allow create: if isSignedIn() &&
+                       isValidId(websiteId) &&
+                       incoming().keys().hasAll(['name', 'description', 'url', 'categoryId', 'accentHex', 'featured', 'trending', 'published', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['name', 'description', 'url', 'categoryId', 'logoUrl', 'accentHex', 'featured', 'trending', 'published', 'createdAt', 'updatedAt']) &&
+                       isValidWebsite(incoming()) &&
+                       isAdmin() &&
+                       existsAfter(/databases/$(database)/documents/categories/$(incoming().categoryId));
+
+      allow update: if isSignedIn() &&
+                       isValidId(websiteId) &&
+                       isValidWebsite(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'url', 'categoryId', 'logoUrl', 'accentHex', 'featured', 'trending', 'published', 'updatedAt']) &&
+                       isAdmin() &&
+                       existsAfter(/databases/$(database)/documents/categories/$(incoming().categoryId));
+
+      allow delete: if isSignedIn() && isValidId(websiteId) && isAdmin();
+    }
+
+    // --- Registered Users (PII-isolated) ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().uid == request.auth.uid &&
+                       incoming().accountStatus == 'active' &&
+                       incoming().totalVisits == 0 &&
+                       !('adminNotes' in incoming()) &&
+                       incoming().keys().hasAll(['uid', 'displayName', 'email', 'accountStatus', 'totalVisits', 'lastActiveAt', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['uid', 'displayName', 'email', 'photoUrl', 'accountStatus', 'totalVisits', 'lastActiveAt', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().uid == existing().uid &&
+                       incoming().createdAt == existing().createdAt && (
+                         (isOwner(userId) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'totalVisits', 'lastActiveAt', 'updatedAt']) &&
+                          incoming().totalVisits >= existing().totalVisits) ||
+                         (isAdmin() &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'adminNotes', 'updatedAt']))
+                       );
+
+      allow delete: if false;
+
+      // Per-user favourites
+      match /favourites/{websiteId} {
+        allow get: if isValidId(websiteId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+
+        allow create: if isOwner(userId) &&
+                         isValidId(websiteId) &&
+                         incoming().websiteId == websiteId &&
+                         incoming().keys().hasAll(['websiteId', 'createdAt']) &&
+                         incoming().keys().hasOnly(['websiteId', 'createdAt']) &&
+                         isValidUserFavourite(incoming()) &&
+                         exists(/databases/$(database)/documents/websites/$(websiteId));
+
+        allow update: if false;
+        allow delete: if isValidId(websiteId) && isOwner(userId);
+      }
+
+      // Per-user recent visits
+      match /visits/{websiteId} {
+        allow get: if isValidId(websiteId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+
+        allow create: if isOwner(userId) &&
+                         isValidId(websiteId) &&
+                         incoming().websiteId == websiteId &&
+                         incoming().keys().hasAll(['websiteId', 'visitCount', 'lastVisitedAt', 'createdAt']) &&
+                         incoming().keys().hasOnly(['websiteId', 'visitCount', 'lastVisitedAt', 'createdAt']) &&
+                         isValidUserVisit(incoming()) &&
+                         exists(/databases/$(database)/documents/websites/$(websiteId));
+
+        allow update: if isOwner(userId) &&
+                         isValidId(websiteId) &&
+                         isValidUserVisit(incoming()) &&
+                         incoming().websiteId == existing().websiteId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().visitCount >= existing().visitCount &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['visitCount', 'lastVisitedAt']);
+
+        allow delete: if isValidId(websiteId) && isOwner(userId);
+      }
+    }
+
+    // --- Admin Authorization Registry (No self-assignment) ---
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() &&
+                       isValidId(adminUid) &&
+                       incoming().uid == adminUid &&
+                       incoming().grantedByUid == request.auth.uid &&
+                       incoming().keys().hasAll(['uid', 'email', 'displayName', 'roleLabel', 'grantedByUid', 'createdAt']) &&
+                       incoming().keys().hasOnly(['uid', 'email', 'displayName', 'roleLabel', 'grantedByUid', 'createdAt']) &&
+                       isValidAdminRecord(incoming()) &&
+                       isAdmin();
+
+      allow update: if isSignedIn() &&
+                       isValidId(adminUid) &&
+                       isValidAdminRecord(incoming()) &&
+                       incoming().uid == existing().uid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'roleLabel']) &&
+                       isAdmin();
+
+      allow delete: if isSignedIn() && isValidId(adminUid) && adminUid != request.auth.uid && isAdmin();
+    }
+
+    // --- Real-Time In-App Notifications ---
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isSignedIn() && ((resource != null && existing().active == true) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.active == true || isAdmin());
+
+      allow create: if isSignedIn() &&
+                       isValidId(notificationId) &&
+                       incoming().createdByUid == request.auth.uid &&
+                       incoming().keys().hasAll(['title', 'message', 'severity', 'active', 'createdByUid', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['title', 'message', 'severity', 'actionUrl', 'active', 'createdByUid', 'createdAt', 'updatedAt']) &&
+                       isValidNotification(incoming()) &&
+                       isAdmin();
+
+      allow update: if isSignedIn() &&
+                       isValidId(notificationId) &&
+                       isValidNotification(incoming()) &&
+                       incoming().createdByUid == existing().createdByUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['title', 'message', 'severity', 'actionUrl', 'active', 'updatedAt']) &&
+                       isAdmin();
+
+      allow delete: if isSignedIn() && isValidId(notificationId) && isAdmin();
+    }
+
+    // --- Global App Settings ---
+    match /app_settings/{settingId} {
+      allow get: if isValidId(settingId) && isSignedIn() && (settingId == 'global' || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() &&
+                       isValidId(settingId) &&
+                       incoming().updatedByUid == request.auth.uid &&
+                       incoming().keys().hasAll(['appName', 'tagline', 'welcomeMessage', 'announcementBanner', 'announcementEnabled', 'maintenanceMode', 'maintenanceMessage', 'updatedByUid', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['appName', 'tagline', 'welcomeMessage', 'announcementBanner', 'announcementEnabled', 'maintenanceMode', 'maintenanceMessage', 'updatedByUid', 'updatedAt']) &&
+                       isValidAppSettings(incoming()) &&
+                       isAdmin();
+
+      allow update: if isSignedIn() &&
+                       isValidId(settingId) &&
+                       isValidAppSettings(incoming()) &&
+                       incoming().updatedByUid == request.auth.uid &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['appName', 'tagline', 'welcomeMessage', 'announcementBanner', 'announcementEnabled', 'maintenanceMode', 'maintenanceMessage', 'updatedByUid', 'updatedAt']) &&
+                       isAdmin();
+
+      allow delete: if false;
+    }
+
+    // --- Immutable Admin Activity Logs ---
+    match /activity_logs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() &&
+                       isValidId(logId) &&
+                       incoming().adminUid == request.auth.uid &&
+                       incoming().keys().hasAll(['adminUid', 'adminEmail', 'action', 'targetType', 'targetId', 'summary', 'createdAt']) &&
+                       incoming().keys().hasOnly(['adminUid', 'adminEmail', 'action', 'targetType', 'targetId', 'summary', 'createdAt']) &&
+                       isValidActivityLog(incoming()) &&
+                       isAdmin();
+
+      allow update, delete: if false;
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "NEXORA",
+  "description": "Explore • Stream • Discover — Futuristic curated directory of official Movies, Anime, Manga, Games, Applications, Websites, Education, and Technology platforms.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
