@@ -4,19 +4,24 @@ import android.content.Context
 import com.example.R
 import com.example.data.auth.toSessionInfo
 import com.example.data.firebase.ActivityLogModel
+import com.example.data.firebase.AdminBackendClient
+import com.example.data.firebase.AdminPermission
 import com.example.data.firebase.AdminRecordModel
+import com.example.data.firebase.AdminRole
 import com.example.data.firebase.AppSettingsModel
 import com.example.data.firebase.AuthSessionInfo
 import com.example.data.firebase.CategoryModel
 import com.example.data.firebase.FirebaseConstants
 import com.example.data.firebase.NotificationModel
 import com.example.data.firebase.OperationType
+import com.example.data.firebase.RoleChangeResult
 import com.example.data.firebase.UserFavouriteModel
 import com.example.data.firebase.UserProfileModel
 import com.example.data.firebase.UserVisitModel
 import com.example.data.firebase.WebsiteModel
 import com.example.data.firebase.findFirestoreException
 import com.example.data.firebase.handleFirestoreError
+import com.example.data.firebase.isBootstrapSuperAdminEmail
 import com.example.data.local.SeedData
 import com.example.data.security.UrlValidator
 import com.google.firebase.Firebase
@@ -38,13 +43,28 @@ import kotlinx.coroutines.tasks.await
 
 class NexoraAdminRepository(
     private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val auth: FirebaseAuth = Firebase.auth,
+    private val backendClient: AdminBackendClient = AdminBackendClient(rawBaseUrl = "", auth = auth)
 ) {
     constructor(context: Context) : this(
         db = FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
-        )
+        ),
+        backendClient = AdminBackendClient(context.applicationContext)
     )
+
+    val isRoleBackendConfigured: Boolean
+        get() = backendClient.isConfigured
+
+    val roleBackendUrl: String
+        get() = backendClient.configuredBaseUrl
+
+    @Volatile
+    private var currentActorRole: AdminRole? = null
+
+    fun setCurrentActorRole(role: AdminRole) {
+        currentActorRole = if (role.hasPanelAccess) role else null
+    }
 
     private fun requireAdminSession(): AuthSessionInfo {
         return auth.currentUser?.toSessionInfo()
@@ -95,6 +115,21 @@ class NexoraAdminRepository(
                         .sortedByDescending { it.lastActiveAt ?: it.createdAt ?: Timestamp(0, 0) }
                 }
                 .logAdminError(adminUid, OperationType.LIST, path)
+        )
+    }
+
+    fun observeOwnAdminRecord(uid: String): Flow<AdminRecordModel?> = flow {
+        val path = "${FirebaseConstants.COLLECTION_ADMINS}/$uid"
+        emitAll(
+            db.document(path).snapshots()
+                .map { snap ->
+                    if (snap.exists()) {
+                        snap.toObject(AdminRecordModel::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    } else {
+                        null
+                    }
+                }
+                .logAdminError(uid, OperationType.GET, path)
         )
     }
 
@@ -157,40 +192,32 @@ class NexoraAdminRepository(
         )
     }
 
-    suspend fun ensureBootstrapAdminRecord(session: AuthSessionInfo): Result<Unit> {
-        val path = "${FirebaseConstants.COLLECTION_ADMINS}/${session.uid}"
-        return try {
-            val ref = db.document(path)
-            if (!ref.get().await().exists()) {
-                ref.set(
-                    mapOf(
-                        "uid" to session.uid,
-                        "email" to session.email,
-                        "displayName" to session.displayName,
-                        "roleLabel" to "Owner Admin",
-                        "grantedByUid" to session.uid,
-                        "createdAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-            }
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, path)
-            Result.failure(e)
-        }
+    /**
+     * Asks the trusted Firebase Admin SDK backend to initialize/upgrade the primary owner's
+     * Super Admin record and custom claims. Returns false without error when the Cloud Functions
+     * backend has not been deployed yet (direct client-side writes to /admins are blocked).
+     */
+    suspend fun bootstrapSuperAdminIfConfigured(): Result<Boolean> {
+        if (!backendClient.isConfigured) return Result.success(false)
+        return backendClient.bootstrapSuperAdmin().map { it.changed }
     }
 
     /**
      * Seeds the curated official directory ONLY if no categories exist yet (never overwrites existing data).
      */
-    suspend fun seedDefaultDirectoryIfEmpty(): Result<Boolean> {
+    suspend fun seedDefaultDirectoryIfEmpty(
+        canManageSettings: Boolean = false,
+        canManageNotifications: Boolean = false
+    ): Result<Boolean> {
         return try {
             requireAdminSession()
             val existing = db.collection(FirebaseConstants.COLLECTION_CATEGORIES).limit(1).get().await()
             if (!existing.isEmpty) return Result.success(false)
-            restoreDefaultDirectoryInternal(includeWelcomeNotice = true, actionName = "DIRECTORY_INITIALIZED")
+            restoreDefaultDirectoryInternal(
+                includeSettings = canManageSettings,
+                includeWelcomeNotice = canManageNotifications,
+                actionName = "DIRECTORY_INITIALIZED"
+            )
             Result.success(true)
         } catch (e: CancellationException) {
             throw e
@@ -200,10 +227,16 @@ class NexoraAdminRepository(
         }
     }
 
-    suspend fun restoreDefaultDirectory(): Result<Unit> {
+    suspend fun restoreDefaultDirectory(
+        canManageSettings: Boolean = false
+    ): Result<Unit> {
         return try {
             requireAdminSession()
-            restoreDefaultDirectoryInternal(includeWelcomeNotice = false, actionName = "DIRECTORY_RESTORED")
+            restoreDefaultDirectoryInternal(
+                includeSettings = canManageSettings,
+                includeWelcomeNotice = false,
+                actionName = "DIRECTORY_RESTORED"
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -213,7 +246,11 @@ class NexoraAdminRepository(
         }
     }
 
-    private suspend fun restoreDefaultDirectoryInternal(includeWelcomeNotice: Boolean, actionName: String) {
+    private suspend fun restoreDefaultDirectoryInternal(
+        includeSettings: Boolean,
+        includeWelcomeNotice: Boolean,
+        actionName: String
+    ) {
         val session = requireAdminSession()
         val existingCatIds = db.collection(FirebaseConstants.COLLECTION_CATEGORIES).get().await()
             .documents.map { it.id }.toSet()
@@ -266,7 +303,7 @@ class NexoraAdminRepository(
             }
         }
 
-        if (!settingsExists) {
+        if (includeSettings && !settingsExists) {
             batch.set(
                 settingsRef,
                 mapOf(
@@ -530,6 +567,12 @@ class NexoraAdminRepository(
         val path = "${FirebaseConstants.COLLECTION_USERS}/${user.uid}"
         return try {
             val session = requireAdminSession()
+            if (user.uid == session.uid) {
+                return Result.failure(IllegalStateException("You cannot suspend or edit moderation status on your own account."))
+            }
+            if (isBootstrapSuperAdminEmail(user.email)) {
+                return Result.failure(IllegalStateException("The primary bootstrap Super Admin account is protected from suspension."))
+            }
             val updates = mapOf<String, Any>(
                 "accountStatus" to newStatus,
                 "adminNotes" to (if (cleanNotes.isBlank()) FieldValue.delete() else cleanNotes),
@@ -552,71 +595,62 @@ class NexoraAdminRepository(
         }
     }
 
-    suspend fun grantAdminAccess(
+    /**
+     * Delegates privileged role and permission updates strictly to the trusted Firebase Admin SDK
+     * backend. Direct client-side Firestore writes to `/admins` are permanently disabled.
+     */
+    suspend fun setUserRole(
         targetUid: String,
-        email: String,
-        displayName: String,
-        roleLabel: String
-    ): Result<Unit> {
+        role: AdminRole,
+        permissions: Set<AdminPermission>,
+        reason: String?
+    ): Result<RoleChangeResult> {
         val cleanUid = targetUid.trim()
-        val cleanEmail = email.trim()
-        val cleanName = displayName.trim().ifBlank { "Administrator" }.take(80)
-        val cleanRole = roleLabel.trim().ifBlank { "Admin" }.take(40)
         if (!UrlValidator.isValidDocumentId(cleanUid)) {
             return Result.failure(IllegalArgumentException("Invalid user UID format."))
         }
-        if (cleanEmail.length !in 3..160 || !cleanEmail.contains('@')) {
-            return Result.failure(IllegalArgumentException("Enter a valid email address."))
-        }
-        val path = "${FirebaseConstants.COLLECTION_ADMINS}/$cleanUid"
-        return try {
-            val session = requireAdminSession()
-            val ref = db.document(path)
-            if (ref.get().await().exists()) {
-                ref.update(
-                    mapOf(
-                        "displayName" to cleanName,
-                        "roleLabel" to cleanRole
-                    )
-                ).await()
-            } else {
-                ref.set(
-                    mapOf(
-                        "uid" to cleanUid,
-                        "email" to cleanEmail,
-                        "displayName" to cleanName,
-                        "roleLabel" to cleanRole,
-                        "grantedByUid" to session.uid,
-                        "createdAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-            }
-            appendActivityLog(session, "ADMIN_GRANTED", "admin", cleanUid, "Granted $cleanRole access to $cleanEmail")
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
+        val session = try {
+            requireAdminSession()
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, path)
-            Result.failure(e)
+            return Result.failure(e)
         }
+        if (cleanUid == session.uid) {
+            return Result.failure(IllegalStateException("You cannot change your own role or permissions."))
+        }
+        if (!backendClient.isConfigured) {
+            return Result.failure(
+                IllegalStateException("Deploy the NEXORA Cloud Functions backend to modify administrator roles.")
+            )
+        }
+        return backendClient.setUserRole(cleanUid, role, permissions, reason)
     }
 
-    suspend fun revokeAdminAccess(record: AdminRecordModel): Result<Unit> {
-        val path = "${FirebaseConstants.COLLECTION_ADMINS}/${record.uid}"
-        return try {
-            val session = requireAdminSession()
-            if (record.uid == session.uid) {
-                return Result.failure(IllegalStateException("You cannot revoke your own admin access."))
-            }
-            db.document(path).delete().await()
-            appendActivityLog(session, "ADMIN_REVOKED", "admin", record.uid, "Revoked admin access for ${record.email}")
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, path)
-            Result.failure(e)
+    /**
+     * Revokes administrator privileges via the trusted Firebase Admin SDK backend, demoting the
+     * account back to a Normal User and revoking refresh tokens.
+     */
+    suspend fun revokeAdminAccess(
+        targetUid: String,
+        reason: String?
+    ): Result<RoleChangeResult> {
+        val cleanUid = targetUid.trim()
+        if (!UrlValidator.isValidDocumentId(cleanUid)) {
+            return Result.failure(IllegalArgumentException("Invalid user UID format."))
         }
+        val session = try {
+            requireAdminSession()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        if (cleanUid == session.uid) {
+            return Result.failure(IllegalStateException("You cannot revoke your own admin access."))
+        }
+        if (!backendClient.isConfigured) {
+            return Result.failure(
+                IllegalStateException("Deploy the NEXORA Cloud Functions backend to revoke administrator privileges.")
+            )
+        }
+        return backendClient.revokeAdmin(cleanUid, reason)
     }
 
     suspend fun saveNotification(
@@ -768,21 +802,26 @@ class NexoraAdminRepository(
         action: String,
         targetType: String,
         targetId: String,
-        summary: String
+        summary: String,
+        actorRole: AdminRole? = currentActorRole
     ) {
+        // Role-change audit logs are exclusively written by the trusted Admin SDK backend.
+        if (targetType.equals(FirebaseConstants.TARGET_ADMIN, ignoreCase = true)) return
         val path = FirebaseConstants.COLLECTION_ACTIVITY_LOGS
         try {
-            db.collection(path).document().set(
-                mapOf(
-                    "adminUid" to session.uid,
-                    "adminEmail" to session.email,
-                    "action" to action.take(60),
-                    "targetType" to targetType.take(40),
-                    "targetId" to targetId.take(128),
-                    "summary" to summary.take(240),
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val payload = buildMap<String, Any> {
+                put("adminUid", session.uid)
+                put("adminEmail", session.email)
+                if (actorRole != null && actorRole.hasPanelAccess) {
+                    put("adminRole", actorRole.key)
+                }
+                put("action", action.take(60))
+                put("targetType", targetType.take(40))
+                put("targetId", targetId.take(128))
+                put("summary", summary.take(240))
+                put("createdAt", FieldValue.serverTimestamp())
+            }
+            db.collection(path).document().set(payload).await()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

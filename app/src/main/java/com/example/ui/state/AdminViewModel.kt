@@ -5,20 +5,26 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.firebase.ActivityLogModel
+import com.example.data.firebase.AdminPermission
 import com.example.data.firebase.AdminRecordModel
+import com.example.data.firebase.AdminRole
 import com.example.data.firebase.AppSettingsModel
 import com.example.data.firebase.AuthSessionInfo
 import com.example.data.firebase.CategoryModel
 import com.example.data.firebase.FirebaseConstants
 import com.example.data.firebase.NotificationModel
+import com.example.data.firebase.RoleChangeRequest
 import com.example.data.firebase.UserFavouriteModel
 import com.example.data.firebase.UserProfileModel
 import com.example.data.firebase.UserVisitModel
 import com.example.data.firebase.WebsiteModel
 import com.example.data.firebase.findFirestoreException
 import com.example.data.firebase.friendlyFirestoreMessage
+import com.example.data.firebase.isBootstrapSuperAdminEmail
+import com.example.data.firebase.isRoleAuditLog
 import com.example.data.local.SeedData
 import com.example.data.repository.NexoraAdminRepository
+import com.google.firebase.Timestamp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -28,10 +34,13 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -42,6 +51,7 @@ enum class AdminSection(val label: String) {
     ACTIVE_USERS("Active Users"),
     USER_MANAGEMENT("User Management"),
     USER_DETAILS("User Details"),
+    ADMIN_MANAGEMENT("Admin Management"),
     CONTENT("Content"),
     NOTIFICATIONS("Notifications"),
     SETTINGS("App Settings"),
@@ -50,19 +60,59 @@ enum class AdminSection(val label: String) {
 }
 
 @Immutable
+data class AdminStaffEntry(
+    val uid: String,
+    val displayName: String,
+    val email: String,
+    val photoUrl: String?,
+    val role: AdminRole,
+    val roleLabel: String,
+    val permissions: Set<AdminPermission>,
+    val grantedByUid: String,
+    val updatedByUid: String?,
+    val createdAt: Timestamp?,
+    val updatedAt: Timestamp?,
+    val isBootstrapOwner: Boolean,
+    val isSelf: Boolean,
+    val isLastSuperAdmin: Boolean,
+    val isPendingBackendRecord: Boolean
+)
+
+@Immutable
+data class AdminDirectoryUser(
+    val profile: UserProfileModel,
+    val role: AdminRole,
+    val permissions: Set<AdminPermission>,
+    val isBootstrapOwner: Boolean,
+    val isSelf: Boolean,
+    val isLastSuperAdmin: Boolean
+)
+
+@Immutable
 data class AdminDashboardUiState(
     val isLoading: Boolean = true,
     val isBusy: Boolean = false,
     val errorMessage: String? = null,
     val feedbackMessage: String? = null,
     val activeSection: AdminSection = AdminSection.OVERVIEW,
+    val currentRole: AdminRole = AdminRole.USER,
+    val currentPermissions: Set<AdminPermission> = emptySet(),
+    val allowedSections: Set<AdminSection> = setOf(AdminSection.OVERVIEW, AdminSection.PROFILE),
+    val isRoleBackendConfigured: Boolean = false,
+    val roleBackendUrl: String = "",
     val categories: List<CategoryModel> = emptyList(),
     val websites: List<WebsiteModel> = emptyList(),
     val categoryCounts: Map<String, Int> = emptyMap(),
     val users: List<UserProfileModel> = emptyList(),
     val admins: List<AdminRecordModel> = emptyList(),
+    val staffEntries: List<AdminStaffEntry> = emptyList(),
+    val userRolesByUid: Map<String, AdminRole> = emptyMap(),
+    val superAdminCount: Int = 0,
+    val adminCount: Int = 0,
+    val moderatorCount: Int = 0,
     val notifications: List<NotificationModel> = emptyList(),
     val activityLogs: List<ActivityLogModel> = emptyList(),
+    val roleChangeLogs: List<ActivityLogModel> = emptyList(),
     val totalUsers: Int = 0,
     val activeUsers24h: List<UserProfileModel> = emptyList(),
     val activeUsers7d: List<UserProfileModel> = emptyList(),
@@ -78,10 +128,16 @@ data class AdminDashboardUiState(
     val selectedUser: UserProfileModel? = null,
     val selectedUserFavourites: List<UserFavouriteModel> = emptyList(),
     val selectedUserVisits: List<UserVisitModel> = emptyList(),
+    val adminMgmtSearchQuery: String = "",
+    val adminMgmtRoleFilter: String = "all",
+    val filteredAdminMgmtUsers: List<AdminDirectoryUser> = emptyList(),
     val logTargetFilter: String = "all",
     val filteredLogs: List<ActivityLogModel> = emptyList(),
     val activeUserWindow24h: Boolean = true
-)
+) {
+    fun hasPermission(permission: AdminPermission): Boolean =
+        currentRole.isSuperAdmin || permission in currentPermissions
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AdminViewModel(
@@ -100,25 +156,76 @@ class AdminViewModel(
 
     private val _userSearchQuery = MutableStateFlow("")
     private val _userStatusFilter = MutableStateFlow("all")
+    private val _adminMgmtSearchQuery = MutableStateFlow("")
+    private val _adminMgmtRoleFilter = MutableStateFlow("all")
     private val _logTargetFilter = MutableStateFlow("all")
     private val _activeUserWindow24h = MutableStateFlow(true)
     private val _selectedUserId = MutableStateFlow<String?>(null)
 
+    private val initialRole = if (isBootstrapAdmin) AdminRole.SUPER_ADMIN else AdminRole.USER
+    private val initialPermissions = if (isBootstrapAdmin) AdminPermission.entries.toSet() else emptySet()
+
+    private val accessStateFlow: StateFlow<AdminAccessSnapshot> =
+        adminRepository.observeOwnAdminRecord(adminUid)
+            .map { record ->
+                val role = AdminRole.fromAdminRecord(record, isBootstrapAdmin)
+                val perms = AdminPermission.resolve(record, isBootstrapAdmin)
+                AdminAccessSnapshot(
+                    loaded = true,
+                    record = record,
+                    role = role,
+                    permissions = perms
+                )
+            }
+            .catch { error ->
+                val fsError = findFirestoreException(error)
+                if (fsError == null && error is CancellationException) throw error
+                Log.w(TAG, "Error observing own admin role", fsError ?: error)
+                emit(
+                    AdminAccessSnapshot(
+                        loaded = true,
+                        record = null,
+                        role = initialRole,
+                        permissions = initialPermissions
+                    )
+                )
+            }
+            .onEach { adminRepository.setCurrentActorRole(it.role) }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.Eagerly,
+                initialValue = AdminAccessSnapshot(
+                    loaded = isBootstrapAdmin,
+                    record = null,
+                    role = initialRole,
+                    permissions = initialPermissions
+                )
+            )
+
     init {
+        adminRepository.setCurrentActorRole(initialRole)
         viewModelScope.launch {
             if (isBootstrapAdmin) {
-                adminRepository.ensureBootstrapAdminRecord(session)
+                adminRepository.bootstrapSuperAdminIfConfigured().onFailure { err ->
+                    Log.w(TAG, "Bootstrap Super Admin backend sync skipped", err)
+                }
             }
-            adminRepository.seedDefaultDirectoryIfEmpty()
-                .onSuccess { seeded ->
-                    if (seeded) {
-                        _feedbackMessage.value =
-                            "Initialized directory with ${SeedData.defaultCategories.size} categories and ${SeedData.defaultWebsites.size} official platforms."
+            val access = accessStateFlow.first { it.loaded }
+            if (access.canManageContent) {
+                adminRepository.seedDefaultDirectoryIfEmpty(
+                    canManageSettings = access.canManageSettings,
+                    canManageNotifications = access.canManageNotifications
+                )
+                    .onSuccess { seeded ->
+                        if (seeded) {
+                            _feedbackMessage.value =
+                                "Initialized directory with ${SeedData.defaultCategories.size} categories and ${SeedData.defaultWebsites.size} official platforms."
+                        }
                     }
-                }
-                .onFailure { err ->
-                    Log.w(TAG, "Auto-seed skipped or failed", err)
-                }
+                    .onFailure { err ->
+                        Log.w(TAG, "Auto-seed skipped or failed", err)
+                    }
+            }
         }
     }
 
@@ -142,38 +249,72 @@ class AdminViewModel(
         .safeAdminStream("websites", true to emptyList())
         .onStart { emit(false to emptyList()) }
 
-    private val usersStream = adminRepository.observeAllUsers(adminUid)
-        .map { true to it }
-        .safeAdminStream("users", true to emptyList())
-        .onStart { emit(false to emptyList()) }
+    private val usersStream: Flow<Pair<Boolean, List<UserProfileModel>>> =
+        accessStateFlow
+            .map { it.loaded to it.canManageUsers }
+            .distinctUntilChanged()
+            .flatMapLatest { (loaded, canManageUsers) ->
+                when {
+                    !loaded -> flowOf(false to emptyList())
+                    !canManageUsers -> flowOf(true to emptyList())
+                    else -> adminRepository.observeAllUsers(adminUid)
+                        .map { true to it }
+                        .safeAdminStream("users", true to emptyList())
+                        .onStart { emit(false to emptyList()) }
+                }
+            }
 
-    private val adminsStream = adminRepository.observeAllAdmins(adminUid)
-        .safeAdminStream("admins", emptyList())
-        .onStart { emit(emptyList()) }
+    private val adminsStream: Flow<List<AdminRecordModel>> =
+        accessStateFlow
+            .map { it.role.isSuperAdmin }
+            .distinctUntilChanged()
+            .flatMapLatest { isSuperAdmin ->
+                if (!isSuperAdmin) {
+                    flowOf(emptyList())
+                } else {
+                    adminRepository.observeAllAdmins(adminUid)
+                        .safeAdminStream("admins", emptyList())
+                        .onStart { emit(emptyList()) }
+                }
+            }
 
     private val notificationsStream = adminRepository.observeAllNotifications(adminUid)
         .safeAdminStream("notifications", emptyList())
         .onStart { emit(emptyList()) }
 
-    private val logsStream = adminRepository.observeActivityLogs(adminUid)
-        .safeAdminStream("activity logs", emptyList())
-        .onStart { emit(emptyList()) }
+    private val logsStream: Flow<List<ActivityLogModel>> =
+        accessStateFlow
+            .map { it.canViewLogs }
+            .distinctUntilChanged()
+            .flatMapLatest { canViewLogs ->
+                if (!canViewLogs) {
+                    flowOf(emptyList())
+                } else {
+                    adminRepository.observeActivityLogs(adminUid)
+                        .safeAdminStream("activity logs", emptyList())
+                        .onStart { emit(emptyList()) }
+                }
+            }
 
     private val selectedUserActivityStream: Flow<Pair<List<UserFavouriteModel>, List<UserVisitModel>>> =
-        _selectedUserId.flatMapLatest { targetUid ->
-            if (targetUid.isNullOrBlank()) {
-                flowOf(emptyList<UserFavouriteModel>() to emptyList())
-            } else {
-                combine(
-                    adminRepository.observeUserFavourites(adminUid, targetUid)
-                        .safeAdminStream("user favourites", emptyList())
-                        .onStart { emit(emptyList()) },
-                    adminRepository.observeUserVisits(adminUid, targetUid)
-                        .safeAdminStream("user visits", emptyList())
-                        .onStart { emit(emptyList()) }
-                ) { favs, visits -> favs to visits }
+        combine(
+            _selectedUserId,
+            accessStateFlow.map { it.canManageUsers }.distinctUntilChanged()
+        ) { targetUid, canManageUsers -> targetUid to canManageUsers }
+            .flatMapLatest { (targetUid, canManageUsers) ->
+                if (targetUid.isNullOrBlank() || !canManageUsers) {
+                    flowOf(emptyList<UserFavouriteModel>() to emptyList())
+                } else {
+                    combine(
+                        adminRepository.observeUserFavourites(adminUid, targetUid)
+                            .safeAdminStream("user favourites", emptyList())
+                            .onStart { emit(emptyList()) },
+                        adminRepository.observeUserVisits(adminUid, targetUid)
+                            .safeAdminStream("user visits", emptyList())
+                            .onStart { emit(emptyList()) }
+                    ) { favs, visits -> favs to visits }
+                }
             }
-        }
 
     private val coreDataFlow = combine(
         categoriesStream,
@@ -192,6 +333,13 @@ class AdminViewModel(
         )
     }
 
+    private val logsAndUserActivityFlow = combine(
+        logsStream,
+        selectedUserActivityStream
+    ) { logs, (favs, visits) ->
+        LogsAndActivity(logs, favs, visits)
+    }
+
     private val controlFlow = combine(
         _isBusy,
         _errorMessage,
@@ -202,22 +350,28 @@ class AdminViewModel(
         ControlState(busy, err, msg, section, selectedUid)
     }
 
+    private val adminMgmtFilterFlow = combine(
+        _adminMgmtSearchQuery,
+        _adminMgmtRoleFilter
+    ) { query, roleFilter -> query to roleFilter }
+
     private val filterFlow = combine(
         _userSearchQuery,
         _userStatusFilter,
         _logTargetFilter,
-        _activeUserWindow24h
-    ) { userQuery, statusFilter, logFilter, window24h ->
-        FilterState(userQuery, statusFilter, logFilter, window24h)
+        _activeUserWindow24h,
+        adminMgmtFilterFlow
+    ) { userQuery, statusFilter, logFilter, window24h, (mgmtQuery, mgmtRoleFilter) ->
+        FilterState(userQuery, statusFilter, logFilter, window24h, mgmtQuery, mgmtRoleFilter)
     }
 
     val uiState: StateFlow<AdminDashboardUiState> = combine(
         coreDataFlow,
-        logsStream,
-        selectedUserActivityStream,
+        accessStateFlow,
+        logsAndUserActivityFlow,
         controlFlow,
         filterFlow
-    ) { core, logs, (userFavs, userVisits), ctrl, filters ->
+    ) { core, access, logsData, ctrl, filters ->
         val nowMs = System.currentTimeMillis()
         val cutoff24h = nowMs - FirebaseConstants.ACTIVE_WINDOW_24H_MS
         val cutoff7d = nowMs - FirebaseConstants.ACTIVE_WINDOW_7D_MS
@@ -252,29 +406,102 @@ class AdminViewModel(
             matchesStatus && matchesQuery
         }
 
+        val userByUid = core.users.associateBy { it.uid.ifBlank { it.id } }
+        val staffEntries = if (access.role.isSuperAdmin) {
+            buildStaffEntries(core.admins, userByUid)
+        } else {
+            emptyList()
+        }
+        val superAdminCount = staffEntries.count { it.role == AdminRole.SUPER_ADMIN }
+        val adminCount = staffEntries.count { it.role == AdminRole.ADMIN }
+        val moderatorCount = staffEntries.count { it.role == AdminRole.MODERATOR }
+
+        val staffByUid = staffEntries.associateBy { it.uid }
+        val userRolesByUid = if (access.role.isSuperAdmin) {
+            buildMap {
+                staffEntries.forEach { put(it.uid, it.role) }
+                core.users.forEach { u ->
+                    val uid = u.uid.ifBlank { u.id }
+                    if (uid !in this && isBootstrapSuperAdminEmail(u.email)) {
+                        put(uid, AdminRole.SUPER_ADMIN)
+                    }
+                }
+            }
+        } else {
+            mapOf(adminUid to access.role)
+        }
+
+        val mgmtQuery = filters.adminMgmtSearchQuery.trim()
+        val filteredAdminMgmtUsers = if (access.role.isSuperAdmin) {
+            core.users.map { profile ->
+                val uid = profile.uid.ifBlank { profile.id }
+                val staff = staffByUid[uid]
+                val isOwner = staff?.isBootstrapOwner == true || isBootstrapSuperAdminEmail(profile.email)
+                val resolvedRole = staff?.role ?: if (isOwner) AdminRole.SUPER_ADMIN else AdminRole.USER
+                val resolvedPerms = staff?.permissions ?: if (isOwner) AdminPermission.entries.toSet() else emptySet()
+                AdminDirectoryUser(
+                    profile = profile,
+                    role = resolvedRole,
+                    permissions = resolvedPerms,
+                    isBootstrapOwner = isOwner,
+                    isSelf = uid == adminUid,
+                    isLastSuperAdmin = resolvedRole == AdminRole.SUPER_ADMIN && superAdminCount <= 1
+                )
+            }.filter { entry ->
+                val matchesRole = filters.adminMgmtRoleFilter == "all" ||
+                    entry.role.key == filters.adminMgmtRoleFilter
+                val u = entry.profile
+                val matchesQuery = mgmtQuery.isBlank() ||
+                    u.displayName.contains(mgmtQuery, ignoreCase = true) ||
+                    u.email.contains(mgmtQuery, ignoreCase = true) ||
+                    u.uid.contains(mgmtQuery, ignoreCase = true) ||
+                    entry.role.displayName.contains(mgmtQuery, ignoreCase = true)
+                matchesRole && matchesQuery
+            }.sortedWith(
+                compareByDescending<AdminDirectoryUser> { it.role.rank }
+                    .thenBy { it.profile.displayName.lowercase() }
+            )
+        } else {
+            emptyList()
+        }
+
+        val logs = logsData.logs
         val filteredLogs = if (filters.logTargetFilter == "all") {
             logs
         } else {
             logs.filter { it.targetType.equals(filters.logTargetFilter, ignoreCase = true) }
         }
+        val roleChangeLogs = logs.filter(::isRoleAuditLog)
 
         val selectedUser = ctrl.selectedUserId?.let { id ->
             core.users.firstOrNull { it.uid == id || it.id == id }
         }
+        val allowedSections = computeAllowedSections(access.role, access.permissions)
 
         AdminDashboardUiState(
-            isLoading = core.isLoading,
+            isLoading = !access.loaded || core.isLoading,
             isBusy = ctrl.isBusy,
             errorMessage = ctrl.errorMessage,
             feedbackMessage = ctrl.feedbackMessage,
             activeSection = ctrl.activeSection,
+            currentRole = access.role,
+            currentPermissions = access.permissions,
+            allowedSections = allowedSections,
+            isRoleBackendConfigured = adminRepository.isRoleBackendConfigured,
+            roleBackendUrl = adminRepository.roleBackendUrl,
             categories = core.categories,
             websites = core.websites,
             categoryCounts = counts,
             users = core.users,
             admins = core.admins,
+            staffEntries = staffEntries,
+            userRolesByUid = userRolesByUid,
+            superAdminCount = superAdminCount,
+            adminCount = adminCount,
+            moderatorCount = moderatorCount,
             notifications = core.notifications,
             activityLogs = logs,
+            roleChangeLogs = roleChangeLogs,
             totalUsers = core.users.size,
             activeUsers24h = active24h,
             activeUsers7d = active7d,
@@ -288,8 +515,11 @@ class AdminViewModel(
             userStatusFilter = filters.userStatusFilter,
             filteredUsers = filteredUsers,
             selectedUser = selectedUser,
-            selectedUserFavourites = userFavs,
-            selectedUserVisits = userVisits,
+            selectedUserFavourites = logsData.favourites,
+            selectedUserVisits = logsData.visits,
+            adminMgmtSearchQuery = filters.adminMgmtSearchQuery,
+            adminMgmtRoleFilter = filters.adminMgmtRoleFilter,
+            filteredAdminMgmtUsers = filteredAdminMgmtUsers,
             logTargetFilter = filters.logTargetFilter,
             filteredLogs = filteredLogs,
             activeUserWindow24h = filters.activeUserWindow24h
@@ -299,10 +529,94 @@ class AdminViewModel(
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
-            initialValue = AdminDashboardUiState()
+            initialValue = AdminDashboardUiState(
+                currentRole = initialRole,
+                currentPermissions = initialPermissions,
+                allowedSections = computeAllowedSections(initialRole, initialPermissions),
+                isRoleBackendConfigured = adminRepository.isRoleBackendConfigured,
+                roleBackendUrl = adminRepository.roleBackendUrl
+            )
         )
 
+    private fun buildStaffEntries(
+        records: List<AdminRecordModel>,
+        userByUid: Map<String, UserProfileModel>
+    ): List<AdminStaffEntry> {
+        val raw = mutableListOf<AdminStaffEntry>()
+        var hasSelfBootstrap = false
+
+        for (rec in records) {
+            val uid = rec.uid.ifBlank { rec.id }
+            val profile = userByUid[uid]
+            val isSelf = uid == adminUid
+            val isOwner = isBootstrapSuperAdminEmail(rec.email) || (isSelf && isBootstrapAdmin)
+            if (isSelf && isBootstrapAdmin) hasSelfBootstrap = true
+            val role = AdminRole.fromAdminRecord(rec, isOwner)
+            val perms = AdminPermission.resolve(rec, isOwner)
+            val pendingSync = isOwner && rec.role != AdminRole.SUPER_ADMIN.key
+            raw.add(
+                AdminStaffEntry(
+                    uid = uid,
+                    displayName = rec.displayName.ifBlank { profile?.displayName.orEmpty() }
+                        .ifBlank { rec.email.substringBefore('@') }
+                        .ifBlank { "Administrator" },
+                    email = rec.email.ifBlank { profile?.email.orEmpty() },
+                    photoUrl = profile?.photoUrl ?: if (isSelf) session.photoUrl else null,
+                    role = role,
+                    roleLabel = role.displayName,
+                    permissions = perms,
+                    grantedByUid = rec.grantedByUid,
+                    updatedByUid = rec.updatedByUid,
+                    createdAt = rec.createdAt,
+                    updatedAt = rec.updatedAt,
+                    isBootstrapOwner = isOwner,
+                    isSelf = isSelf,
+                    isLastSuperAdmin = false,
+                    isPendingBackendRecord = pendingSync
+                )
+            )
+        }
+
+        if (isBootstrapAdmin && !hasSelfBootstrap) {
+            val profile = userByUid[adminUid]
+            raw.add(
+                AdminStaffEntry(
+                    uid = adminUid,
+                    displayName = session.displayName.ifBlank { profile?.displayName.orEmpty() }
+                        .ifBlank { "Primary Owner" },
+                    email = session.email,
+                    photoUrl = session.photoUrl ?: profile?.photoUrl,
+                    role = AdminRole.SUPER_ADMIN,
+                    roleLabel = AdminRole.SUPER_ADMIN.displayName,
+                    permissions = AdminPermission.entries.toSet(),
+                    grantedByUid = adminUid,
+                    updatedByUid = null,
+                    createdAt = profile?.createdAt,
+                    updatedAt = null,
+                    isBootstrapOwner = true,
+                    isSelf = true,
+                    isLastSuperAdmin = false,
+                    isPendingBackendRecord = true
+                )
+            )
+        }
+
+        val superCount = raw.count { it.role == AdminRole.SUPER_ADMIN }
+        return raw.map { entry ->
+            entry.copy(isLastSuperAdmin = entry.role == AdminRole.SUPER_ADMIN && superCount <= 1)
+        }.sortedWith(
+            compareByDescending<AdminStaffEntry> { it.role.rank }
+                .thenByDescending { it.isBootstrapOwner }
+                .thenBy { it.displayName.lowercase() }
+        )
+    }
+
     fun selectSection(section: AdminSection) {
+        val current = accessStateFlow.value
+        val allowed = computeAllowedSections(current.role, current.permissions)
+        if (section !in allowed && section != AdminSection.OVERVIEW && section != AdminSection.PROFILE) {
+            return
+        }
         if (section != AdminSection.USER_DETAILS) {
             previousSectionBeforeDetails = section
         }
@@ -310,6 +624,7 @@ class AdminViewModel(
     }
 
     fun openUserDetails(user: UserProfileModel) {
+        if (!accessStateFlow.value.canManageUsers) return
         if (_activeSection.value != AdminSection.USER_DETAILS) {
             previousSectionBeforeDetails = _activeSection.value
         }
@@ -318,7 +633,12 @@ class AdminViewModel(
     }
 
     fun navigateBackFromDetails() {
-        _activeSection.value = previousSectionBeforeDetails
+        val allowed = computeAllowedSections(accessStateFlow.value.role, accessStateFlow.value.permissions)
+        _activeSection.value = if (previousSectionBeforeDetails in allowed) {
+            previousSectionBeforeDetails
+        } else {
+            AdminSection.OVERVIEW
+        }
     }
 
     fun updateUserSearch(query: String) {
@@ -327,6 +647,14 @@ class AdminViewModel(
 
     fun updateUserStatusFilter(filter: String) {
         _userStatusFilter.value = filter
+    }
+
+    fun updateAdminMgmtSearch(query: String) {
+        _adminMgmtSearchQuery.value = query
+    }
+
+    fun updateAdminMgmtRoleFilter(roleKey: String) {
+        _adminMgmtRoleFilter.value = roleKey
     }
 
     fun setActiveUserWindow24h(use24h: Boolean) {
@@ -340,6 +668,40 @@ class AdminViewModel(
     fun clearMessages() {
         _errorMessage.value = null
         _feedbackMessage.value = null
+    }
+
+    fun setUserRole(request: RoleChangeRequest, onSuccess: () -> Unit) {
+        if (!accessStateFlow.value.role.isSuperAdmin) {
+            _errorMessage.value = "Only a Super Admin can modify administrator roles."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            val result = if (request.newRole == AdminRole.USER) {
+                adminRepository.revokeAdminAccess(request.targetUid, request.reason)
+            } else {
+                adminRepository.setUserRole(
+                    targetUid = request.targetUid,
+                    role = request.newRole,
+                    permissions = request.newPermissions,
+                    reason = request.reason
+                )
+            }
+            _isBusy.value = false
+            result.onSuccess { res ->
+                val suffix = if (res.changed && !res.claimsSynced) {
+                    " (Firestore role saved; Auth claim sync will retry.)"
+                } else {
+                    ""
+                }
+                _feedbackMessage.value = res.message + suffix
+                onSuccess()
+            }.onFailure { err ->
+                _errorMessage.value = err.message?.takeIf { it.isNotBlank() }
+                    ?: "Could not update administrator role."
+            }
+        }
     }
 
     fun saveWebsite(
@@ -410,8 +772,9 @@ class AdminViewModel(
     }
 
     fun restoreDefaultDirectory() {
+        val canManageSettings = accessStateFlow.value.canManageSettings
         runMutation(successMessage = "Default curated directory restored.") {
-            adminRepository.restoreDefaultDirectory()
+            adminRepository.restoreDefaultDirectory(canManageSettings = canManageSettings)
         }
     }
 
@@ -424,24 +787,6 @@ class AdminViewModel(
             }
         ) {
             adminRepository.updateUserAccount(user, newStatus, adminNotes)
-        }
-    }
-
-    fun grantAdminAccess(
-        targetUid: String,
-        email: String,
-        displayName: String,
-        roleLabel: String,
-        onSuccess: () -> Unit
-    ) {
-        runMutation(successMessage = "Admin access saved for $email.", onSuccess = onSuccess) {
-            adminRepository.grantAdminAccess(targetUid, email, displayName, roleLabel)
-        }
-    }
-
-    fun revokeAdminAccess(record: AdminRecordModel) {
-        runMutation(successMessage = "Revoked admin access for ${record.email}.") {
-            adminRepository.revokeAdminAccess(record)
         }
     }
 
@@ -501,6 +846,19 @@ class AdminViewModel(
         }
     }
 
+    private data class AdminAccessSnapshot(
+        val loaded: Boolean,
+        val record: AdminRecordModel?,
+        val role: AdminRole,
+        val permissions: Set<AdminPermission>
+    ) {
+        val canManageUsers: Boolean get() = role.isSuperAdmin || AdminPermission.MANAGE_USERS in permissions
+        val canManageContent: Boolean get() = role.isSuperAdmin || AdminPermission.MANAGE_CONTENT in permissions
+        val canManageSettings: Boolean get() = role.isSuperAdmin || AdminPermission.MANAGE_SETTINGS in permissions
+        val canManageNotifications: Boolean get() = role.isSuperAdmin || AdminPermission.MANAGE_NOTIFICATIONS in permissions
+        val canViewLogs: Boolean get() = role.isSuperAdmin || AdminPermission.VIEW_LOGS in permissions
+    }
+
     private data class CoreAdminData(
         val isLoading: Boolean,
         val categories: List<CategoryModel>,
@@ -508,6 +866,12 @@ class AdminViewModel(
         val users: List<UserProfileModel>,
         val admins: List<AdminRecordModel>,
         val notifications: List<NotificationModel>
+    )
+
+    private data class LogsAndActivity(
+        val logs: List<ActivityLogModel>,
+        val favourites: List<UserFavouriteModel>,
+        val visits: List<UserVisitModel>
     )
 
     private data class ControlState(
@@ -522,11 +886,42 @@ class AdminViewModel(
         val userSearchQuery: String,
         val userStatusFilter: String,
         val logTargetFilter: String,
-        val activeUserWindow24h: Boolean
+        val activeUserWindow24h: Boolean,
+        val adminMgmtSearchQuery: String,
+        val adminMgmtRoleFilter: String
     )
 
     private companion object {
         const val TAG = "AdminViewModel"
         const val STOP_TIMEOUT_MS = 5000L
+
+        fun computeAllowedSections(
+            role: AdminRole,
+            permissions: Set<AdminPermission>
+        ): Set<AdminSection> {
+            val allowed = mutableSetOf(AdminSection.OVERVIEW, AdminSection.PROFILE)
+            if (role.isSuperAdmin || AdminPermission.MANAGE_USERS in permissions) {
+                allowed += AdminSection.TOTAL_USERS
+                allowed += AdminSection.ACTIVE_USERS
+                allowed += AdminSection.USER_MANAGEMENT
+                allowed += AdminSection.USER_DETAILS
+            }
+            if (role.isSuperAdmin) {
+                allowed += AdminSection.ADMIN_MANAGEMENT
+            }
+            if (role.isSuperAdmin || AdminPermission.MANAGE_CONTENT in permissions) {
+                allowed += AdminSection.CONTENT
+            }
+            if (role.isSuperAdmin || AdminPermission.MANAGE_NOTIFICATIONS in permissions) {
+                allowed += AdminSection.NOTIFICATIONS
+            }
+            if (role.isSuperAdmin || AdminPermission.MANAGE_SETTINGS in permissions) {
+                allowed += AdminSection.SETTINGS
+            }
+            if (role.isSuperAdmin || AdminPermission.VIEW_LOGS in permissions) {
+                allowed += AdminSection.ACTIVITY_LOGS
+            }
+            return allowed
+        }
     }
 }

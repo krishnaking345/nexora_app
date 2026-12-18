@@ -5,7 +5,9 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.auth.isBootstrapAdminSession
+import com.example.data.firebase.AdminPermission
 import com.example.data.firebase.AdminRecordModel
+import com.example.data.firebase.AdminRole
 import com.example.data.firebase.AppSettingsModel
 import com.example.data.firebase.AuthSessionInfo
 import com.example.data.firebase.CategoryModel
@@ -61,6 +63,8 @@ data class NovaMainUiState(
     val ownAdminRecord: AdminRecordModel? = null,
     val adminCheckLoaded: Boolean = false,
     val isVerifiedAdmin: Boolean = false,
+    val currentRole: AdminRole = AdminRole.USER,
+    val currentPermissions: Set<AdminPermission> = emptySet(),
     val session: AuthSessionInfo = AuthSessionInfo("", "", "", null, false),
     val searchQuery: String = "",
     val selectedCategoryId: String? = null,
@@ -200,13 +204,17 @@ class NovaViewModel(
         profileStream,
         adminRecordStream
     ) { notifications, settings, profile, (adminLoaded, adminRecord) ->
+        val resolvedRole = AdminRole.fromAdminRecord(adminRecord, bootstrapAdmin)
+        val resolvedPermissions = AdminPermission.resolve(adminRecord, bootstrapAdmin)
         AccountSnapshot(
             notifications = notifications,
             settings = settings,
             userProfile = profile,
             ownAdminRecord = adminRecord,
             adminCheckLoaded = adminLoaded || bootstrapAdmin,
-            isVerifiedAdmin = bootstrapAdmin || adminRecord != null
+            isVerifiedAdmin = resolvedRole.hasPanelAccess,
+            currentRole = resolvedRole,
+            currentPermissions = resolvedPermissions
         )
     }
 
@@ -270,6 +278,8 @@ class NovaViewModel(
             ownAdminRecord = account.ownAdminRecord,
             adminCheckLoaded = account.adminCheckLoaded,
             isVerifiedAdmin = account.isVerifiedAdmin,
+            currentRole = account.currentRole,
+            currentPermissions = account.currentPermissions,
             session = session,
             searchQuery = filters.query,
             selectedCategoryId = filters.selectedCategoryId,
@@ -286,7 +296,9 @@ class NovaViewModel(
             initialValue = NovaMainUiState(
                 session = session,
                 adminCheckLoaded = bootstrapAdmin,
-                isVerifiedAdmin = bootstrapAdmin
+                isVerifiedAdmin = bootstrapAdmin,
+                currentRole = if (bootstrapAdmin) AdminRole.SUPER_ADMIN else AdminRole.USER,
+                currentPermissions = if (bootstrapAdmin) AdminPermission.entries.toSet() else emptySet()
             )
         )
 
@@ -373,7 +385,9 @@ class NovaViewModel(
         val userProfile: UserProfileModel?,
         val ownAdminRecord: AdminRecordModel?,
         val adminCheckLoaded: Boolean,
-        val isVerifiedAdmin: Boolean
+        val isVerifiedAdmin: Boolean,
+        val currentRole: AdminRole,
+        val currentPermissions: Set<AdminPermission>
     )
 
     private data class UiFilterSnapshot(

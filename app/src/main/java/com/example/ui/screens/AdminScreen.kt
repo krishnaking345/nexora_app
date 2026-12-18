@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.OnlinePrediction
 import androidx.compose.material.icons.rounded.PersonSearch
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -80,6 +81,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -93,8 +95,11 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
 import com.example.data.auth.isBootstrapAdminSession
+import com.example.data.firebase.AdminBackendClient
+import com.example.data.firebase.AdminRole
 import com.example.data.firebase.CategoryModel
 import com.example.data.firebase.NotificationModel
+import com.example.data.firebase.RoleChangeRequest
 import com.example.data.firebase.WebsiteModel
 import com.example.data.local.ThemeMode
 import com.example.data.repository.NexoraAdminRepository
@@ -128,6 +133,7 @@ private val adminNavItems = listOf(
     AdminNavItem(AdminSection.ACTIVE_USERS, "Active Users", Icons.Rounded.OnlinePrediction),
     AdminNavItem(AdminSection.USER_MANAGEMENT, "User Management", Icons.Rounded.ManageAccounts),
     AdminNavItem(AdminSection.USER_DETAILS, "User Details", Icons.Rounded.PersonSearch),
+    AdminNavItem(AdminSection.ADMIN_MANAGEMENT, "Admin Management", Icons.Rounded.Shield),
     AdminNavItem(AdminSection.CONTENT, "Content", Icons.Rounded.Language),
     AdminNavItem(AdminSection.NOTIFICATIONS, "Notifications", Icons.Rounded.Campaign),
     AdminNavItem(AdminSection.SETTINGS, "App Settings", Icons.Rounded.Settings),
@@ -182,13 +188,18 @@ fun AdminPortalRoute(
         return
     }
 
+    val context = LocalContext.current
+    val backendClient = remember(context) { AdminBackendClient(context.applicationContext) }
     val isBootstrap = remember(mainState.session) { isBootstrapAdminSession(mainState.session) }
     val adminViewModel: AdminViewModel = viewModel(
         key = "admin_${mainState.session.uid}",
         factory = viewModelFactory {
             initializer {
                 AdminViewModel(
-                    adminRepository = NexoraAdminRepository(db = firestore),
+                    adminRepository = NexoraAdminRepository(
+                        db = firestore,
+                        backendClient = backendClient
+                    ),
                     session = mainState.session,
                     isBootstrapAdmin = isBootstrap
                 )
@@ -306,7 +317,8 @@ private fun AdminDashboardScreen(
     var showCategoryDialog by remember { mutableStateOf(false) }
     var editingNotification by remember { mutableStateOf<NotificationModel?>(null) }
     var showNotificationDialog by remember { mutableStateOf(false) }
-    var showGrantAdminDialog by remember { mutableStateOf(false) }
+    var roleEditorTarget by remember { mutableStateOf<RoleEditorTarget?>(null) }
+    var pendingRoleChange by remember { mutableStateOf<RoleChangeRequest?>(null) }
 
     BackHandler {
         if (state.activeSection == AdminSection.USER_DETAILS) {
@@ -321,6 +333,12 @@ private fun AdminDashboardScreen(
         if (!msg.isNullOrBlank()) {
             snackbarHostState.showSnackbar(msg)
             adminViewModel.clearMessages()
+        }
+    }
+
+    LaunchedEffect(state.allowedSections, state.activeSection) {
+        if (state.activeSection !in state.allowedSections) {
+            adminViewModel.selectSection(AdminSection.OVERVIEW)
         }
     }
 
@@ -339,6 +357,7 @@ private fun AdminDashboardScreen(
                 topBar = {
                     AdminTopBar(
                         title = state.activeSection.label,
+                        roleLabel = state.currentRole.displayName,
                         showMenuButton = !showPermanentSidebar,
                         showBackFromDetails = state.activeSection == AdminSection.USER_DETAILS,
                         onOpenDrawer = { scope.launch { drawerState.open() } },
@@ -407,17 +426,27 @@ private fun AdminDashboardScreen(
                             )
                             AdminSection.USER_MANAGEMENT -> AdminUserManagementSection(
                                 state = state,
-                                currentAdminUid = mainState.session.uid,
                                 onSearchChange = adminViewModel::updateUserSearch,
                                 onStatusFilterChange = adminViewModel::updateUserStatusFilter,
                                 onOpenUser = adminViewModel::openUserDetails,
-                                onGrantAdminClick = { showGrantAdminDialog = true },
-                                onRevokeAdmin = adminViewModel::revokeAdminAccess
+                                onOpenAdminManagement = {
+                                    adminViewModel.selectSection(AdminSection.ADMIN_MANAGEMENT)
+                                }
                             )
                             AdminSection.USER_DETAILS -> AdminUserDetailsSection(
                                 state = state,
+                                currentAdminUid = mainState.session.uid,
                                 onPickUserClick = { adminViewModel.selectSection(AdminSection.USER_MANAGEMENT) },
                                 onSaveUserAccount = adminViewModel::updateUserAccount,
+                                onManageUserRole = { target -> roleEditorTarget = target },
+                                onCopyMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+                            )
+                            AdminSection.ADMIN_MANAGEMENT -> AdminManagementSection(
+                                state = state,
+                                onSearchChange = adminViewModel::updateAdminMgmtSearch,
+                                onRoleFilterChange = adminViewModel::updateAdminMgmtRoleFilter,
+                                onOpenRoleEditor = { target -> roleEditorTarget = target },
+                                onRequestQuickRevoke = { request -> pendingRoleChange = request },
                                 onCopyMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
                             )
                             AdminSection.CONTENT -> AdminContentSection(
@@ -469,8 +498,11 @@ private fun AdminDashboardScreen(
                             )
                             AdminSection.PROFILE -> AdminProfileSection(
                                 session = mainState.session,
-                                ownAdminRecord = mainState.ownAdminRecord,
+                                currentRole = state.currentRole,
+                                currentPermissions = state.currentPermissions,
                                 isBootstrapAdmin = isBootstrapAdmin,
+                                isRoleBackendConfigured = state.isRoleBackendConfigured,
+                                roleBackendUrl = state.roleBackendUrl,
                                 themeMode = mainState.preferences.themeMode,
                                 onThemeModeChange = onThemeModeChange,
                                 onCopyMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
@@ -486,6 +518,8 @@ private fun AdminDashboardScreen(
             Row(modifier = Modifier.fillMaxSize()) {
                 AdminSidebarContent(
                     activeSection = state.activeSection,
+                    allowedSections = state.allowedSections,
+                    currentRole = state.currentRole,
                     adminEmail = mainState.session.email,
                     onSelectSection = adminViewModel::selectSection,
                     onLogoutClick = { showLogoutDialog = true },
@@ -507,6 +541,8 @@ private fun AdminDashboardScreen(
                     ) {
                         AdminSidebarContent(
                             activeSection = state.activeSection,
+                            allowedSections = state.allowedSections,
+                            currentRole = state.currentRole,
                             adminEmail = mainState.session.email,
                             onSelectSection = ::selectSectionAndClose,
                             onLogoutClick = {
@@ -584,19 +620,27 @@ private fun AdminDashboardScreen(
         )
     }
 
-    if (showGrantAdminDialog) {
-        GrantAdminDialog(
-            users = state.users,
+    roleEditorTarget?.let { target ->
+        if (pendingRoleChange == null) {
+            ManageRolePermissionsDialog(
+                target = target,
+                isBusy = state.isBusy,
+                onDismiss = { roleEditorTarget = null },
+                onReviewChange = { request -> pendingRoleChange = request }
+            )
+        }
+    }
+
+    pendingRoleChange?.let { request ->
+        ConfirmRoleChangeDialog(
+            request = request,
             isBusy = state.isBusy,
-            onDismiss = { showGrantAdminDialog = false },
-            onGrant = { uid, email, name, roleLabel ->
-                adminViewModel.grantAdminAccess(
-                    targetUid = uid,
-                    email = email,
-                    displayName = name,
-                    roleLabel = roleLabel,
-                    onSuccess = { showGrantAdminDialog = false }
-                )
+            onDismiss = { pendingRoleChange = null },
+            onConfirm = {
+                adminViewModel.setUserRole(request) {
+                    pendingRoleChange = null
+                    roleEditorTarget = null
+                }
             }
         )
     }
@@ -629,6 +673,7 @@ private fun AdminDashboardScreen(
 @Composable
 private fun AdminTopBar(
     title: String,
+    roleLabel: String,
     showMenuButton: Boolean,
     showBackFromDetails: Boolean,
     onOpenDrawer: () -> Unit,
@@ -676,7 +721,7 @@ private fun AdminTopBar(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "NEXORA Admin Console",
+                    text = "NEXORA • $roleLabel",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -702,6 +747,8 @@ private fun AdminTopBar(
 @Composable
 private fun AdminSidebarContent(
     activeSection: AdminSection,
+    allowedSections: Set<AdminSection>,
+    currentRole: AdminRole,
     adminEmail: String,
     onSelectSection: (AdminSection) -> Unit,
     onLogoutClick: () -> Unit,
@@ -762,6 +809,11 @@ private fun AdminSidebarContent(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    AdminStatusPill(
+                        label = currentRole.displayName,
+                        accent = roleAccentColor(currentRole)
+                    )
                 }
             }
 
@@ -770,12 +822,16 @@ private fun AdminSidebarContent(
                 modifier = Modifier.padding(vertical = 10.dp)
             )
 
+            val visibleNavItems = remember(allowedSections) {
+                adminNavItems.filter { it.section in allowedSections }
+            }
+
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(vertical = 2.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                items(adminNavItems, key = { it.section.name }) { item ->
+                items(visibleNavItems, key = { it.section.name }) { item ->
                     val selected = activeSection == item.section
                     NavigationDrawerItem(
                         selected = selected,

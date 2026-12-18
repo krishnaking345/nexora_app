@@ -27,15 +27,14 @@ import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.ManageAccounts
 import androidx.compose.material.icons.rounded.OnlinePrediction
-import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PersonOff
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -69,9 +68,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import com.example.data.firebase.AdminRecordModel
+import com.example.data.firebase.AdminPermission
+import com.example.data.firebase.AdminRole
 import com.example.data.firebase.FirebaseConstants
 import com.example.data.firebase.UserProfileModel
+import com.example.data.firebase.isBootstrapSuperAdminEmail
 import com.example.data.security.UrlValidator
 import com.example.ui.components.SkyGlassCard
 import com.example.ui.state.AdminDashboardUiState
@@ -99,24 +100,57 @@ internal fun AdminOverviewSection(
     onNavigate: (AdminSection) -> Unit,
     onOpenUser: (UserProfileModel) -> Unit
 ) {
+    val isSuperAdmin = state.currentRole.isSuperAdmin
+    val canManageUsers = state.hasPermission(AdminPermission.MANAGE_USERS)
+    val canManageContent = state.hasPermission(AdminPermission.MANAGE_CONTENT)
+    val canManageNotifications = state.hasPermission(AdminPermission.MANAGE_NOTIFICATIONS)
+    val canViewLogs = state.hasPermission(AdminPermission.VIEW_LOGS)
+
     val metrics = remember(
+        isSuperAdmin,
+        canManageUsers,
+        canManageContent,
+        canManageNotifications,
         state.totalUsers,
         state.activeUsers24h.size,
         state.activeUsers7d.size,
         state.suspendedUsersCount,
+        state.staffEntries.size,
+        state.superAdminCount,
+        state.adminCount,
         state.publishedWebsitesCount,
         state.hiddenWebsitesCount,
         state.categories.size,
-        state.activeNotificationsCount
+        state.featuredWebsitesCount,
+        state.activeNotificationsCount,
+        state.notifications.size
     ) {
-        listOf(
-            KpiMetric("Total Users", "${state.totalUsers}", "Registered accounts", Icons.Rounded.Group, SoftBlueAccent, AdminSection.TOTAL_USERS),
-            KpiMetric("Active (24h)", "${state.activeUsers24h.size}", "${state.activeUsers7d.size} in last 7 days", Icons.Rounded.OnlinePrediction, SkySuccess, AdminSection.ACTIVE_USERS),
-            KpiMetric("Suspended", "${state.suspendedUsersCount}", "Paused accounts", Icons.Rounded.Block, SkyRose, AdminSection.USER_MANAGEMENT),
-            KpiMetric("Websites", "${state.publishedWebsitesCount}", "${state.hiddenWebsitesCount} hidden", Icons.Rounded.Language, SkyBluePrimary, AdminSection.CONTENT),
-            KpiMetric("Categories", "${state.categories.size}", "${state.featuredWebsitesCount} featured sites", Icons.Rounded.Category, DeepSkyAction, AdminSection.CONTENT),
-            KpiMetric("Live Notices", "${state.activeNotificationsCount}", "${state.notifications.size} total", Icons.Rounded.Campaign, SkyAmber, AdminSection.NOTIFICATIONS)
-        )
+        buildList {
+            if (canManageUsers) {
+                add(KpiMetric("Total Users", "${state.totalUsers}", "Registered accounts", Icons.Rounded.Group, SoftBlueAccent, AdminSection.TOTAL_USERS))
+                add(KpiMetric("Active (24h)", "${state.activeUsers24h.size}", "${state.activeUsers7d.size} in last 7 days", Icons.Rounded.OnlinePrediction, SkySuccess, AdminSection.ACTIVE_USERS))
+                add(KpiMetric("Suspended", "${state.suspendedUsersCount}", "Paused accounts", Icons.Rounded.Block, SkyRose, AdminSection.USER_MANAGEMENT))
+            }
+            if (isSuperAdmin) {
+                add(
+                    KpiMetric(
+                        label = "Admins",
+                        value = "${state.staffEntries.size}",
+                        subtitle = "${state.superAdminCount} super • ${state.adminCount} admin",
+                        icon = Icons.Rounded.Shield,
+                        accent = SkyAmber,
+                        targetSection = AdminSection.ADMIN_MANAGEMENT
+                    )
+                )
+            }
+            if (canManageContent) {
+                add(KpiMetric("Websites", "${state.publishedWebsitesCount}", "${state.hiddenWebsitesCount} hidden", Icons.Rounded.Language, SkyBluePrimary, AdminSection.CONTENT))
+                add(KpiMetric("Categories", "${state.categories.size}", "${state.featuredWebsitesCount} featured sites", Icons.Rounded.Category, DeepSkyAction, AdminSection.CONTENT))
+            }
+            if (canManageNotifications) {
+                add(KpiMetric("Live Notices", "${state.activeNotificationsCount}", "${state.notifications.size} total", Icons.Rounded.Campaign, SkyAmber, AdminSection.NOTIFICATIONS))
+            }
+        }
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -159,69 +193,88 @@ internal fun AdminOverviewSection(
                 }
             }
 
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Recent Users",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    TextButton(onClick = { onNavigate(AdminSection.USER_MANAGEMENT) }) {
-                        Text("Manage All")
-                    }
-                }
-            }
-
-            val recentUsers = state.users.take(4)
-            if (recentUsers.isEmpty()) {
-                item {
-                    AdminEmptyCard(
-                        icon = Icons.Rounded.Group,
-                        title = "No users registered yet",
-                        subtitle = "Users appear here automatically as soon as they sign in with Google."
-                    )
-                }
-            } else {
-                items(recentUsers, key = { it.uid.ifBlank { it.id } }) { user ->
-                    AdminUserRowCard(user = user, onClick = { onOpenUser(user) })
-                }
-            }
-
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Recent Admin Activity",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    TextButton(onClick = { onNavigate(AdminSection.ACTIVITY_LOGS) }) {
-                        Text("View Logs")
-                    }
-                }
-            }
-
-            val recentLogs = state.activityLogs.take(5)
-            if (recentLogs.isEmpty()) {
+            if (metrics.isEmpty()) {
                 item {
                     AdminEmptyCard(
                         icon = Icons.Rounded.Security,
-                        title = "No audit logs yet",
-                        subtitle = "Every admin change to content, users, notices, or settings is logged immutably here."
+                        title = "Role: ${state.currentRole.displayName}",
+                        subtitle = "Open the sidebar menu to access the dashboard sections assigned to your account."
                     )
                 }
-            } else {
-                items(recentLogs, key = { it.id }) { log ->
-                    AdminLogRowCard(log = log)
+            }
+
+            if (canManageUsers) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Recent Users",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        TextButton(onClick = { onNavigate(AdminSection.USER_MANAGEMENT) }) {
+                            Text("Manage All")
+                        }
+                    }
+                }
+
+                val recentUsers = state.users.take(4)
+                if (recentUsers.isEmpty()) {
+                    item {
+                        AdminEmptyCard(
+                            icon = Icons.Rounded.Group,
+                            title = "No users registered yet",
+                            subtitle = "Users appear here automatically as soon as they sign in with Google."
+                        )
+                    }
+                } else {
+                    items(recentUsers, key = { it.uid.ifBlank { it.id } }) { user ->
+                        val uid = user.uid.ifBlank { user.id }
+                        AdminUserRowCard(
+                            user = user,
+                            roleBadge = state.userRolesByUid[uid]?.takeIf { it.hasPanelAccess },
+                            onClick = { onOpenUser(user) }
+                        )
+                    }
+                }
+            }
+
+            if (canViewLogs) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Recent Admin Activity",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        TextButton(onClick = { onNavigate(AdminSection.ACTIVITY_LOGS) }) {
+                            Text("View Logs")
+                        }
+                    }
+                }
+
+                val recentLogs = state.activityLogs.take(5)
+                if (recentLogs.isEmpty()) {
+                    item {
+                        AdminEmptyCard(
+                            icon = Icons.Rounded.Security,
+                            title = "No audit logs yet",
+                            subtitle = "Every admin change to content, users, notices, settings, or roles is logged immutably here."
+                        )
+                    }
+                } else {
+                    items(recentLogs, key = { it.id }) { log ->
+                        AdminLogRowCard(log = log)
+                    }
                 }
             }
         }
@@ -319,7 +372,9 @@ internal fun AdminTotalUsersSection(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 AdminMiniStat("Active", "$activeCount", SkySuccess, Modifier.weight(1f))
                 AdminMiniStat("Suspended", "${state.suspendedUsersCount}", SkyRose, Modifier.weight(1f))
-                AdminMiniStat("Admins", "${state.admins.size}", SoftBlueAccent, Modifier.weight(1f))
+                if (state.currentRole.isSuperAdmin) {
+                    AdminMiniStat("Admins", "${state.staffEntries.size}", SkyAmber, Modifier.weight(1f))
+                }
             }
         }
         if (sortedByJoined.isEmpty()) {
@@ -401,15 +456,11 @@ internal fun AdminActiveUsersSection(
 @Composable
 internal fun AdminUserManagementSection(
     state: AdminDashboardUiState,
-    currentAdminUid: String,
     onSearchChange: (String) -> Unit,
     onStatusFilterChange: (String) -> Unit,
     onOpenUser: (UserProfileModel) -> Unit,
-    onGrantAdminClick: () -> Unit,
-    onRevokeAdmin: (AdminRecordModel) -> Unit
+    onOpenAdminManagement: () -> Unit
 ) {
-    var revokeTarget by remember { mutableStateOf<AdminRecordModel?>(null) }
-
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -417,8 +468,8 @@ internal fun AdminUserManagementSection(
     ) {
         item {
             AdminSectionIntro(
-                title = "User Management & Admin Team",
-                subtitle = "Search accounts, suspend or reactivate access, and manage authorized administrators."
+                title = "User Management",
+                subtitle = "Search registered accounts, inspect activity, and suspend or reactivate access."
             )
         }
         item {
@@ -460,117 +511,73 @@ internal fun AdminUserManagementSection(
             }
         } else {
             items(state.filteredUsers, key = { "mgmt_${it.uid.ifBlank { it.id }}" }) { user ->
-                AdminUserRowCard(user = user, onClick = { onOpenUser(user) })
-            }
-        }
-
-        item {
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Authorized Admins (${state.admins.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onBackground
+                val uid = user.uid.ifBlank { user.id }
+                AdminUserRowCard(
+                    user = user,
+                    roleBadge = state.userRolesByUid[uid]?.takeIf { it.hasPanelAccess },
+                    onClick = { onOpenUser(user) }
                 )
-                Button(
-                    onClick = onGrantAdminClick,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.testTag("admin_grant_button")
-                ) {
-                    Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Grant Admin")
-                }
             }
         }
 
-        if (state.admins.isEmpty()) {
+        if (state.currentRole.isSuperAdmin) {
             item {
-                AdminEmptyCard(
-                    icon = Icons.Rounded.Security,
-                    title = "No delegated admins",
-                    subtitle = "The verified owner email has bootstrap access. Add teammates here using their UID."
-                )
-            }
-        } else {
-            items(state.admins, key = { "adm_${it.uid.ifBlank { it.id }}" }) { admin ->
-                val isSelf = admin.uid == currentAdminUid
-                SkyGlassCard(shape = RoundedCornerShape(18.dp), accentColor = SoftBlueAccent) {
+                Spacer(modifier = Modifier.height(6.dp))
+                SkyGlassCard(
+                    shape = RoundedCornerShape(20.dp),
+                    accentColor = SkyAmber,
+                    onClick = onOpenAdminManagement,
+                    modifier = Modifier.testTag("open_admin_management_card")
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(14.dp),
+                            .padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Icon(Icons.Rounded.Security, contentDescription = null, tint = SoftBlueAccent)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = SkyAmber.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, SkyAmber.copy(alpha = 0.45f)),
+                            modifier = Modifier.size(42.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.Shield, contentDescription = null, tint = SkyAmber)
+                            }
+                        }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = admin.displayName.ifBlank { admin.email },
-                                style = MaterialTheme.typography.titleSmall,
+                                text = "Admin Management",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "${admin.email} • ${admin.roleLabel}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                text = "${state.staffEntries.size} administrator(s) • ${state.superAdminCount} Super Admin • Roles, permissions & audit logs",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        if (isSelf) {
-                            AdminStatusPill("You", SoftBlueAccent)
-                        } else {
-                            IconButton(
-                                onClick = { revokeTarget = admin },
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.DeleteOutline,
-                                    contentDescription = "Revoke admin access",
-                                    tint = MaterialTheme.colorScheme.error
-                                )
-                            }
-                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = "Open Admin Management",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
         }
-    }
-
-    revokeTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { revokeTarget = null },
-            title = { Text("Revoke Admin Access?") },
-            text = { Text("Remove ${target.email} from the authorized administrators registry?") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onRevokeAdmin(target)
-                        revokeTarget = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Text("Revoke")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { revokeTarget = null }) { Text("Cancel") }
-            }
-        )
     }
 }
 
 @Composable
 internal fun AdminUserDetailsSection(
     state: AdminDashboardUiState,
+    currentAdminUid: String,
     onPickUserClick: () -> Unit,
     onSaveUserAccount: (UserProfileModel, String, String?) -> Unit,
+    onManageUserRole: (RoleEditorTarget) -> Unit,
     onCopyMessage: (String) -> Unit
 ) {
     val user = state.selectedUser
@@ -600,6 +607,17 @@ internal fun AdminUserDetailsSection(
         }
         return
     }
+
+    val userUid = user.uid.ifBlank { user.id }
+    val isSelf = userUid == currentAdminUid
+    val isBootstrapOwner = isBootstrapSuperAdminEmail(user.email)
+    val targetStaff = remember(state.staffEntries, userUid) {
+        state.staffEntries.firstOrNull { it.uid == userUid }
+    }
+    val targetRole = state.userRolesByUid[userUid]
+        ?: if (isBootstrapOwner) AdminRole.SUPER_ADMIN else null
+    val canModerateTarget = !isSelf && !isBootstrapOwner &&
+        (state.currentRole.isSuperAdmin || targetRole == null || !targetRole.hasPanelAccess)
 
     val isSuspended = user.accountStatus == FirebaseConstants.STATUS_SUSPENDED
     var notesDraft by remember(user.uid, user.adminNotes) { mutableStateOf(user.adminNotes.orEmpty()) }
@@ -638,10 +656,24 @@ internal fun AdminUserDetailsSection(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        AdminStatusPill(
-                            label = if (isSuspended) "Suspended" else "Active",
-                            accent = if (isSuspended) SkyRose else SkySuccess
-                        )
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            AdminStatusPill(
+                                label = if (isSuspended) "Suspended" else "Active",
+                                accent = if (isSuspended) SkyRose else SkySuccess
+                            )
+                            val visibleRole = targetRole?.takeIf {
+                                it.hasPanelAccess || state.currentRole.isSuperAdmin
+                            }
+                            if (visibleRole != null) {
+                                AdminStatusPill(
+                                    label = visibleRole.displayName,
+                                    accent = roleAccentColor(visibleRole)
+                                )
+                            }
+                        }
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -677,6 +709,51 @@ internal fun AdminUserDetailsSection(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (state.currentRole.isSuperAdmin && !isSelf && !isBootstrapOwner) {
+                        val effectiveRole = targetRole ?: AdminRole.USER
+                        val canEditRole = state.isRoleBackendConfigured &&
+                            !state.isBusy &&
+                            (!isSuspended || effectiveRole.hasPanelAccess)
+                        OutlinedButton(
+                            onClick = {
+                                onManageUserRole(
+                                    RoleEditorTarget(
+                                        uid = userUid,
+                                        displayName = user.displayName,
+                                        email = user.email,
+                                        currentRole = effectiveRole,
+                                        currentPermissions = targetStaff?.permissions
+                                            ?: if (effectiveRole == AdminRole.USER) emptySet() else AdminPermission.defaultFor(effectiveRole),
+                                        initialSelectedRole = if (effectiveRole == AdminRole.USER) AdminRole.ADMIN else effectiveRole,
+                                        isLastSuperAdmin = targetStaff?.isLastSuperAdmin == true
+                                    )
+                                )
+                            },
+                            enabled = canEditRole,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("user_details_manage_role_button")
+                        ) {
+                            Icon(Icons.Rounded.ManageAccounts, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(if (effectiveRole == AdminRole.USER) "Promote / Assign Role" else "Manage Role & Permissions")
+                        }
+                        if (!state.isRoleBackendConfigured) {
+                            Text(
+                                text = "Deploy the Cloud Functions backend in Admin Management to modify roles.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else if (isSuspended && !effectiveRole.hasPanelAccess) {
+                            Text(
+                                text = "Reactivate this user before granting admin privileges.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -690,10 +767,22 @@ internal fun AdminUserDetailsSection(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text("Admin Notes & Moderation", style = MaterialTheme.typography.titleMedium)
+                    if (!canModerateTarget) {
+                        Text(
+                            text = when {
+                                isBootstrapOwner -> "The primary bootstrap Super Admin account is protected from suspension and moderation edits."
+                                isSelf -> "You cannot suspend or modify moderation notes on your own account."
+                                else -> "Only a Super Admin can suspend another administrator account."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     OutlinedTextField(
                         value = notesDraft,
                         onValueChange = { notesDraft = it.take(500) },
                         label = { Text("Internal admin notes (max 500 chars)") },
+                        enabled = canModerateTarget && !state.isBusy,
                         minLines = 2,
                         maxLines = 4,
                         modifier = Modifier.fillMaxWidth()
@@ -701,7 +790,7 @@ internal fun AdminUserDetailsSection(
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(
                             onClick = { onSaveUserAccount(user, user.accountStatus, notesDraft) },
-                            enabled = !state.isBusy,
+                            enabled = canModerateTarget && !state.isBusy,
                             modifier = Modifier.weight(1f).height(48.dp)
                         ) {
                             Text("Save Notes")
@@ -711,7 +800,7 @@ internal fun AdminUserDetailsSection(
                                 val next = if (isSuspended) FirebaseConstants.STATUS_ACTIVE else FirebaseConstants.STATUS_SUSPENDED
                                 onSaveUserAccount(user, next, notesDraft)
                             },
-                            enabled = !state.isBusy,
+                            enabled = canModerateTarget && !state.isBusy,
                             colors = ButtonDefaults.outlinedButtonColors(
                                 contentColor = if (isSuspended) SkySuccess else MaterialTheme.colorScheme.error
                             ),
@@ -813,7 +902,8 @@ internal fun AdminUserDetailsSection(
 internal fun AdminUserRowCard(
     user: UserProfileModel,
     onClick: () -> Unit,
-    metaOverride: String? = null
+    metaOverride: String? = null,
+    roleBadge: AdminRole? = null
 ) {
     val isSuspended = user.accountStatus == FirebaseConstants.STATUS_SUSPENDED
     SkyGlassCard(
@@ -850,10 +940,21 @@ internal fun AdminUserRowCard(
                     color = MaterialTheme.colorScheme.primary
                 )
             }
-            AdminStatusPill(
-                label = if (isSuspended) "Suspended" else "Active",
-                accent = if (isSuspended) SkyRose else SkySuccess
-            )
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                AdminStatusPill(
+                    label = if (isSuspended) "Suspended" else "Active",
+                    accent = if (isSuspended) SkyRose else SkySuccess
+                )
+                if (roleBadge != null) {
+                    AdminStatusPill(
+                        label = roleBadge.displayName,
+                        accent = roleAccentColor(roleBadge)
+                    )
+                }
+            }
             Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

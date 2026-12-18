@@ -78,17 +78,21 @@
     },
     "AdminRecord": {
       "title": "AdminRecord",
-      "description": "Server-protected administrator authorization record.",
+      "description": "Backend-only administrator and moderator authorization record. Direct client-side writes are denied; managed exclusively by Firebase Admin SDK Cloud Functions.",
       "type": "object",
       "properties": {
-        "uid": { "type": "string", "description": "Authorized administrator Firebase Auth UID." },
-        "email": { "type": "string", "description": "Administrator email address." },
-        "displayName": { "type": "string", "description": "Administrator display name." },
-        "roleLabel": { "type": "string", "description": "Role label such as Owner Admin or Admin." },
-        "grantedByUid": { "type": "string", "description": "UID of the admin who granted access." },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp when admin access was recorded." }
+        "uid": { "type": "string", "description": "Authorized staff member Firebase Auth UID matching the document ID." },
+        "email": { "type": "string", "description": "Staff member verified email address." },
+        "displayName": { "type": "string", "description": "Staff member display name." },
+        "role": { "type": "string", "enum": ["super_admin", "admin", "moderator"], "description": "Structured RBAC role tier enforced by security rules and backend." },
+        "roleLabel": { "type": "string", "description": "Human-readable role title (e.g., Super Admin, Admin, Moderator)." },
+        "permissions": { "type": "array", "description": "Allowlisted permission keys assigned to this staff member (manage_users, manage_content, manage_notifications, manage_settings, view_logs, manage_admins)." },
+        "grantedByUid": { "type": "string", "description": "UID of the Super Admin who initially granted access." },
+        "updatedByUid": { "type": "string", "description": "UID of the Super Admin who most recently updated the role or permissions." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp when staff access was created." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when role or permissions were last updated." }
       },
-      "required": ["uid", "email", "displayName", "roleLabel", "grantedByUid", "createdAt"]
+      "required": ["uid", "email", "displayName", "role", "roleLabel", "permissions", "grantedByUid", "createdAt"]
     },
     "Notification": {
       "title": "Notification",
@@ -125,14 +129,19 @@
     },
     "ActivityLog": {
       "title": "ActivityLog",
-      "description": "Immutable audit trail of administrative actions.",
+      "description": "Immutable audit trail of administrative and role-change actions. Role-change logs (targetType=admin) are written exclusively by the trusted Firebase Admin SDK backend.",
       "type": "object",
       "properties": {
-        "adminUid": { "type": "string", "description": "UID of the admin performing the action." },
-        "adminEmail": { "type": "string", "description": "Email of the admin performing the action." },
-        "action": { "type": "string", "description": "Short action code (e.g., WEBSITE_CREATED, USER_SUSPENDED)." },
-        "targetType": { "type": "string", "description": "Target entity type (website, category, user, notification, settings, admin)." },
+        "adminUid": { "type": "string", "description": "UID of the staff member performing the action." },
+        "adminEmail": { "type": "string", "description": "Email of the staff member performing the action." },
+        "adminRole": { "type": "string", "enum": ["super_admin", "admin", "moderator"], "description": "Role of the acting staff member." },
+        "action": { "type": "string", "description": "Short action code (e.g., ROLE_PROMOTED, ROLE_DEMOTED, WEBSITE_CREATED, USER_SUSPENDED)." },
+        "targetType": { "type": "string", "enum": ["website", "category", "user", "notification", "settings", "directory", "admin"], "description": "Target entity type." },
         "targetId": { "type": "string", "description": "Target document identifier." },
+        "targetEmail": { "type": "string", "description": "Optional target user email recorded on backend role-change audits." },
+        "previousRole": { "type": "string", "enum": ["super_admin", "admin", "moderator", "user"], "description": "Optional previous role before a backend role change." },
+        "newRole": { "type": "string", "enum": ["super_admin", "admin", "moderator", "user"], "description": "Optional new role after a backend role change." },
+        "reason": { "type": "string", "description": "Optional audit reason provided by the Super Admin." },
         "summary": { "type": "string", "description": "Human-readable description of the change." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of the action." }
       },

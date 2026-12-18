@@ -22,4 +22,7 @@
     <string name="empty_recent_subtitle">Websites you open will appear here for one-tap return access.</string>
     <string name="invalid_url_message">Only verified HTTPS website links are supported.</string>
     <string name="no_browser_message">No web browser available to open this link.</string>
+    <string name="admin_management_title">Admin Management</string>
+    <!-- Public HTTPS base URL of the deployed nexoraAdminApi Cloud Function (leave empty until deployed). -->
+    <string name="admin_api_base_url" translatable="false"></string>
 </resources>

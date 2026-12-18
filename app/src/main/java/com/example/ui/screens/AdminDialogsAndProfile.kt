@@ -10,6 +10,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -71,17 +73,19 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.firebase.AdminRecordModel
+import com.example.data.firebase.AdminPermission
+import com.example.data.firebase.AdminRole
 import com.example.data.firebase.AuthSessionInfo
 import com.example.data.firebase.CategoryModel
 import com.example.data.firebase.FirebaseConstants
 import com.example.data.firebase.NotificationModel
-import com.example.data.firebase.UserProfileModel
 import com.example.data.firebase.WebsiteModel
 import com.example.data.local.ThemeMode
 import com.example.ui.components.SkyGlassCard
 import com.example.ui.components.WebsiteLogo
 import com.example.ui.components.categoryIconForKey
+import com.example.ui.components.extractHostLabel
+import com.example.ui.theme.SkyAmber
 import com.example.ui.theme.SkyBluePrimary
 import com.example.ui.theme.SkySuccess
 import com.example.ui.theme.SoftBlueAccent
@@ -122,11 +126,15 @@ internal fun formatRelativeTime(ts: Timestamp?): String {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AdminProfileSection(
     session: AuthSessionInfo,
-    ownAdminRecord: AdminRecordModel?,
+    currentRole: AdminRole,
+    currentPermissions: Set<AdminPermission>,
     isBootstrapAdmin: Boolean,
+    isRoleBackendConfigured: Boolean,
+    roleBackendUrl: String,
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
     onCopyMessage: (String) -> Unit,
@@ -134,8 +142,12 @@ internal fun AdminProfileSection(
 ) {
     val context = LocalContext.current
     val databaseId = stringResource(R.string.firestore_database_id)
-    val roleLabel = ownAdminRecord?.roleLabel ?: if (isBootstrapAdmin) "Owner Admin" else "Admin"
-    val roleSource = if (isBootstrapAdmin) "Verified Bootstrap Email & Admin Registry" else "Authorized Admin Registry"
+    val roleAccent = roleAccentColor(currentRole)
+    val roleSource = if (isBootstrapAdmin) {
+        "Verified Primary Owner Email & Admin Registry"
+    } else {
+        "Authorized Admin Registry (server-managed)"
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -145,11 +157,11 @@ internal fun AdminProfileSection(
         item {
             AdminSectionIntro(
                 title = "Admin Profile",
-                subtitle = "Your verified session and shared Firebase backend identifiers."
+                subtitle = "Your verified session, active permissions, and shared Firebase backend identifiers."
             )
         }
         item {
-            SkyGlassCard(shape = RoundedCornerShape(24.dp), accentColor = SoftBlueAccent) {
+            SkyGlassCard(shape = RoundedCornerShape(24.dp), accentColor = roleAccent) {
                 Column(modifier = Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         AdminUserAvatar(name = session.displayName, photoUrl = session.photoUrl, size = 60.dp)
@@ -157,10 +169,35 @@ internal fun AdminProfileSection(
                             Text(session.displayName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                             Text(session.email, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Spacer(modifier = Modifier.height(4.dp))
-                            AdminStatusPill(roleLabel, SoftBlueAccent)
+                            AdminStatusPill(currentRole.displayName, roleAccent)
                         }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Text(
+                        text = "Active Permissions (${currentPermissions.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (currentPermissions.isEmpty()) {
+                        Text(
+                            text = "No delegated write permissions assigned.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            currentPermissions.sortedBy { it.ordinal }.forEach { perm ->
+                                AdminStatusPill(
+                                    label = perm.shortLabel,
+                                    accent = if (perm.superAdminOnly) SkyAmber else SoftBlueAccent
+                                )
+                            }
+                        }
+                    }
                     CopyableIdRow(
                         label = "Admin UID",
                         value = session.uid,
@@ -184,10 +221,29 @@ internal fun AdminProfileSection(
                         Text("Shared Firebase Connection", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     }
                     Text(
-                        text = "Use these exact IDs if you later connect a separate Web Admin App in Google AI Studio to share the exact same live Firestore database and user accounts.",
+                        text = "Use these exact IDs if you connect a separate Web Admin App to share the same live Firestore database and user accounts.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Role Backend",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        AdminStatusPill(
+                            label = if (isRoleBackendConfigured) {
+                                "Connected • ${extractHostLabel(roleBackendUrl)}"
+                            } else {
+                                "Pending Cloud Functions deploy"
+                            },
+                            accent = if (isRoleBackendConfigured) SkySuccess else SkyAmber
+                        )
+                    }
                     CopyableIdRow(
                         label = "Firebase Project ID",
                         value = FirebaseConstants.FIREBASE_PROJECT_ID,
@@ -511,94 +567,6 @@ internal fun AdminNotificationEditorDialog(
                 onClick = { onSave(title, message, severity, actionUrl.ifBlank { null }, active) },
                 enabled = !isBusy
             ) { Text("Save") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
-}
-
-@Composable
-internal fun GrantAdminDialog(
-    users: List<UserProfileModel>,
-    isBusy: Boolean,
-    onDismiss: () -> Unit,
-    onGrant: (String, String, String, String) -> Unit
-) {
-    var uid by remember { mutableStateOf("") }
-    var email by remember { mutableStateOf("") }
-    var displayName by remember { mutableStateOf("") }
-    var roleLabel by remember { mutableStateOf("Admin") }
-    var pickerExpanded by remember { mutableStateOf(false) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Grant Admin Access") },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (users.isNotEmpty()) {
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(
-                            onClick = { pickerExpanded = true },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth().height(48.dp)
-                        ) {
-                            Text("Pick from registered users", modifier = Modifier.weight(1f))
-                            Icon(Icons.Rounded.ArrowDropDown, contentDescription = null)
-                        }
-                        DropdownMenu(expanded = pickerExpanded, onDismissRequest = { pickerExpanded = false }) {
-                            users.take(20).forEach { u ->
-                                DropdownMenuItem(
-                                    text = { Text("${u.displayName} (${u.email})") },
-                                    onClick = {
-                                        uid = u.uid.ifBlank { u.id }
-                                        email = u.email
-                                        displayName = u.displayName
-                                        pickerExpanded = false
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-                OutlinedTextField(
-                    value = uid,
-                    onValueChange = { uid = it.trim().take(128) },
-                    label = { Text("Firebase User UID") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = email,
-                    onValueChange = { email = it.take(160) },
-                    label = { Text("Google Email") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = displayName,
-                    onValueChange = { displayName = it.take(80) },
-                    label = { Text("Display Name") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = roleLabel,
-                    onValueChange = { roleLabel = it.take(40) },
-                    label = { Text("Role Label (e.g., Admin, Moderator)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onGrant(uid, email, displayName, roleLabel) },
-                enabled = !isBusy && uid.isNotBlank() && email.contains('@')
-            ) { Text("Grant") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )

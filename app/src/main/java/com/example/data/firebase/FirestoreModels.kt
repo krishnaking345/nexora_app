@@ -10,6 +10,9 @@ import com.google.firebase.firestore.ServerTimestamp
 object FirebaseConstants {
     const val FIREBASE_PROJECT_ID = "gen-lang-client-0773615650"
     const val BOOTSTRAP_ADMIN_EMAIL = "sayamlalharvans@gmail.com"
+    const val DEPLOY_FUNCTIONS_COMMAND =
+        "firebase deploy --only functions --project gen-lang-client-0773615650"
+    const val TARGET_ADMIN = "admin"
 
     const val COLLECTION_CATEGORIES = "categories"
     const val COLLECTION_WEBSITES = "websites"
@@ -124,9 +127,13 @@ data class AdminRecordModel(
     val uid: String = "",
     val email: String = "",
     val displayName: String = "",
+    val role: String = "",
     val roleLabel: String = "Admin",
+    val permissions: List<String> = emptyList(),
     val grantedByUid: String = "",
-    @ServerTimestamp val createdAt: Timestamp? = null
+    val updatedByUid: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
 @Keep
@@ -167,9 +174,14 @@ data class ActivityLogModel(
     @DocumentId val id: String = "",
     val adminUid: String = "",
     val adminEmail: String = "",
+    val adminRole: String? = null,
     val action: String = "",
     val targetType: String = "",
     val targetId: String = "",
+    val targetEmail: String? = null,
+    val previousRole: String? = null,
+    val newRole: String? = null,
+    val reason: String? = null,
     val summary: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null
 )

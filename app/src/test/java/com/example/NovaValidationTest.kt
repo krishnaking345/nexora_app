@@ -54,4 +54,69 @@ class NovaValidationTest {
             assertTrue("Invalid site doc id $id", UrlValidator.isValidDocumentId(id))
         }
     }
+
+    @Test
+    fun adminRbac_resolvesRolesPermissionsAndLegacyRecordsSafely() {
+        val bootstrapRole = com.example.data.firebase.AdminRole.fromAdminRecord(null, isBootstrapSuperAdmin = true)
+        assertEquals(com.example.data.firebase.AdminRole.SUPER_ADMIN, bootstrapRole)
+        val bootstrapPerms = com.example.data.firebase.AdminPermission.resolve(null, isBootstrapSuperAdmin = true)
+        assertEquals(com.example.data.firebase.AdminPermission.entries.toSet(), bootstrapPerms)
+
+        // Legacy /admins/{uid} doc without role/permissions -> standard ADMIN with 5 assignable perms, never MANAGE_ADMINS
+        val legacyDoc = com.example.data.firebase.AdminRecordModel(
+            uid = "legacy_1",
+            email = "legacy@example.com",
+            role = "",
+            permissions = emptyList()
+        )
+        assertEquals(
+            com.example.data.firebase.AdminRole.ADMIN,
+            com.example.data.firebase.AdminRole.fromAdminRecord(legacyDoc, isBootstrapSuperAdmin = false)
+        )
+        val legacyPerms = com.example.data.firebase.AdminPermission.resolve(legacyDoc, isBootstrapSuperAdmin = false)
+        assertEquals(com.example.data.firebase.AdminPermission.assignableNonSuperAdmin.toSet(), legacyPerms)
+        assertFalse(com.example.data.firebase.AdminPermission.MANAGE_ADMINS in legacyPerms)
+
+        // Non-Super-Admin must have MANAGE_ADMINS stripped even if present in keys
+        val modDoc = com.example.data.firebase.AdminRecordModel(
+            uid = "mod_1",
+            email = "mod@example.com",
+            role = "moderator",
+            permissions = listOf("manage_content", "manage_admins", "unknown_perm")
+        )
+        assertEquals(
+            com.example.data.firebase.AdminRole.MODERATOR,
+            com.example.data.firebase.AdminRole.fromAdminRecord(modDoc, isBootstrapSuperAdmin = false)
+        )
+        assertEquals(
+            setOf(com.example.data.firebase.AdminPermission.MANAGE_CONTENT),
+            com.example.data.firebase.AdminPermission.resolve(modDoc, isBootstrapSuperAdmin = false)
+        )
+
+        // Normal user / null record / unknown role -> USER with zero permissions
+        assertEquals(
+            com.example.data.firebase.AdminRole.USER,
+            com.example.data.firebase.AdminRole.fromAdminRecord(null, isBootstrapSuperAdmin = false)
+        )
+        assertTrue(com.example.data.firebase.AdminPermission.resolve(null, isBootstrapSuperAdmin = false).isEmpty())
+
+        assertTrue(com.example.data.firebase.isBootstrapSuperAdminEmail("SAYAMLALHARVANS@GMAIL.COM"))
+        assertFalse(com.example.data.firebase.isBootstrapSuperAdminEmail("other@gmail.com"))
+    }
+
+    @Test
+    fun adminBackendClient_validatesBaseUrlStrictly() {
+        assertEquals("", com.example.data.firebase.AdminBackendClient.validateBaseUrl(""))
+        assertEquals("", com.example.data.firebase.AdminBackendClient.validateBaseUrl("http://asia-south1-demo.cloudfunctions.net/nexoraAdminApi"))
+        assertEquals("", com.example.data.firebase.AdminBackendClient.validateBaseUrl("https://localhost/nexoraAdminApi"))
+        assertEquals("", com.example.data.firebase.AdminBackendClient.validateBaseUrl("https://example.com/api?foo=bar"))
+        assertEquals("", com.example.data.firebase.AdminBackendClient.validateBaseUrl("https://example.com/api#frag"))
+        assertEquals("", com.example.data.firebase.AdminBackendClient.validateBaseUrl("example.com/api"))
+        assertEquals(
+            "https://asia-south1-gen-lang-client-0773615650.cloudfunctions.net/nexoraAdminApi",
+            com.example.data.firebase.AdminBackendClient.validateBaseUrl(
+                "  https://asia-south1-gen-lang-client-0773615650.cloudfunctions.net/nexoraAdminApi/  "
+            )
+        )
+    }
 }

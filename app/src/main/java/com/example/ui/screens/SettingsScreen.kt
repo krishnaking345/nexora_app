@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.firebase.AdminRole
 import com.example.data.local.ThemeMode
 import com.example.data.security.UrlValidator
 import com.example.ui.components.AnimatedRevealItem
@@ -186,13 +187,15 @@ fun SettingsScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
+                                val badgeAccent = if (state.isVerifiedAdmin) {
+                                    roleAccentColor(state.currentRole)
+                                } else {
+                                    SkySuccess
+                                }
                                 Surface(
                                     shape = RoundedCornerShape(50),
-                                    color = (if (state.isVerifiedAdmin) SoftBlueAccent else SkySuccess).copy(alpha = 0.16f),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        (if (state.isVerifiedAdmin) SoftBlueAccent else SkySuccess).copy(alpha = 0.45f)
-                                    )
+                                    color = badgeAccent.copy(alpha = 0.16f),
+                                    border = BorderStroke(1.dp, badgeAccent.copy(alpha = 0.45f))
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -202,12 +205,12 @@ fun SettingsScreen(
                                         Icon(
                                             imageVector = if (state.isVerifiedAdmin) Icons.Rounded.VerifiedUser else Icons.Rounded.CloudDone,
                                             contentDescription = null,
-                                            tint = if (state.isVerifiedAdmin) SoftBlueAccent else SkySuccess,
+                                            tint = badgeAccent,
                                             modifier = Modifier.size(13.dp)
                                         )
                                         Text(
                                             text = if (state.isVerifiedAdmin) {
-                                                state.ownAdminRecord?.roleLabel ?: "Admin"
+                                                state.currentRole.displayName
                                             } else {
                                                 "Synced"
                                             },
@@ -267,10 +270,15 @@ fun SettingsScreen(
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = if (state.isVerifiedAdmin) {
-                                            "Verified administrator • Full live analytics, users, content & settings"
-                                        } else {
-                                            "Restricted to authorized Google admin accounts"
+                                        text = when (state.currentRole) {
+                                            AdminRole.SUPER_ADMIN ->
+                                                "Super Admin • Full dashboard, Admin Management & audit logs"
+                                            AdminRole.ADMIN ->
+                                                "Admin • Live users, directory content & assigned controls"
+                                            AdminRole.MODERATOR ->
+                                                "Moderator • Directory curation & assigned dashboard controls"
+                                            AdminRole.USER ->
+                                                "Restricted to authorized Google admin accounts"
                                         },
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant

@@ -36,15 +36,60 @@ service cloud.firestore {
       return url is string && url.size() >= 10 && url.size() <= maxLen && url.matches('^https://[^\\s]+$');
     }
 
-    function isBootstrapAdmin() {
+    // --- Role-Based Access Control (Authoritative /admins Registry + Verified Bootstrap Owner) ---
+    // Note: Auth custom claims are NEVER trusted directly in Firestore rules; roles and permissions
+    // are read from the trusted /admins/{uid} collection, which is writable ONLY by the
+    // Firebase Admin SDK backend (Cloud Functions).
+    function adminDocPath(uid) {
+      return /databases/$(database)/documents/admins/$(uid);
+    }
+
+    function isBootstrapSuperAdmin() {
       return isSignedIn() &&
              request.auth.token.email_verified == true &&
              request.auth.token.email == 'sayamlalharvans@gmail.com';
     }
 
-    function isAdmin() {
-      return isBootstrapAdmin() ||
-             (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    function hasAdminDoc() {
+      return isSignedIn() && exists(adminDocPath(request.auth.uid));
+    }
+
+    function adminData() {
+      return get(adminDocPath(request.auth.uid)).data;
+    }
+
+    function isSuperAdmin() {
+      return isBootstrapSuperAdmin() ||
+             (hasAdminDoc() && 'role' in adminData() && adminData().role == 'super_admin');
+    }
+
+    function hasAdminPanelAccess() {
+      return isBootstrapSuperAdmin() ||
+             (hasAdminDoc() && (
+               !('role' in adminData()) ||
+               adminData().role in ['super_admin', 'admin', 'moderator']
+             ));
+    }
+
+    function hasPermission(perm) {
+      return isSuperAdmin() || (
+        hasAdminDoc() && (
+          (
+            'role' in adminData() &&
+            adminData().role in ['admin', 'moderator'] &&
+            'permissions' in adminData() &&
+            adminData().permissions is list &&
+            perm in adminData().permissions &&
+            perm in ['manage_users', 'manage_content', 'manage_notifications', 'manage_settings', 'view_logs']
+          ) || (
+            // Backward compatibility for legacy /admins/{uid} docs created before RBAC fields existed.
+            // Never grants super_admin or manage_admins.
+            !('role' in adminData()) &&
+            !('permissions' in adminData()) &&
+            perm in ['manage_users', 'manage_content', 'manage_notifications', 'manage_settings', 'view_logs']
+          )
+        )
+      );
     }
 
     // --- Entity Validation Blueprints ---
@@ -99,15 +144,6 @@ service cloud.firestore {
              isValidTimestamp(data.createdAt);
     }
 
-    function isValidAdminRecord(data) {
-      return isValidId(data.uid) &&
-             data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
-             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
-             data.roleLabel is string && data.roleLabel.size() >= 2 && data.roleLabel.size() <= 40 &&
-             isValidId(data.grantedByUid) &&
-             isValidTimestamp(data.createdAt);
-    }
-
     function isValidNotification(data) {
       return data.title is string && data.title.size() >= 2 && data.title.size() <= 80 &&
              data.message is string && data.message.size() >= 4 && data.message.size() <= 400 &&
@@ -131,49 +167,65 @@ service cloud.firestore {
              isValidTimestamp(data.updatedAt);
     }
 
-    function isValidActivityLog(data) {
+    function isClientBlockedAuditLog(data) {
+      return data.targetType == 'admin' ||
+             data.action in [
+               'ROLE_PROMOTED',
+               'ROLE_DEMOTED',
+               'ROLE_UPDATED',
+               'ROLE_REVOKED',
+               'PERMISSIONS_UPDATED',
+               'ADMIN_GRANTED',
+               'ADMIN_REVOKED',
+               'SUPER_ADMIN_BOOTSTRAPPED'
+             ];
+    }
+
+    function isValidClientActivityLog(data) {
       return isValidId(data.adminUid) &&
              data.adminEmail is string && data.adminEmail.size() >= 3 && data.adminEmail.size() <= 160 &&
+             (!('adminRole' in data) || data.adminRole == null || (data.adminRole is string && data.adminRole in ['super_admin', 'admin', 'moderator'])) &&
              data.action is string && data.action.size() >= 2 && data.action.size() <= 60 &&
-             data.targetType is string && data.targetType.size() >= 2 && data.targetType.size() <= 40 &&
+             data.targetType is string && data.targetType in ['website', 'category', 'user', 'notification', 'settings', 'directory'] &&
              data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
              data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 240 &&
-             isValidTimestamp(data.createdAt);
+             isValidTimestamp(data.createdAt) &&
+             !isClientBlockedAuditLog(data);
     }
 
     // --- Shared Catalog: Categories ---
     match /categories/{categoryId} {
-      allow get: if isValidId(categoryId) && isSignedIn() && ((resource != null && existing().published == true) || isAdmin());
-      allow list: if isSignedIn() && (resource.data.published == true || isAdmin());
+      allow get: if isValidId(categoryId) && isSignedIn() && ((resource != null && existing().published == true) || hasAdminPanelAccess());
+      allow list: if isSignedIn() && (resource.data.published == true || hasAdminPanelAccess());
 
       allow create: if isSignedIn() &&
                        isValidId(categoryId) &&
                        incoming().keys().hasAll(['name', 'slug', 'iconKey', 'accentHex', 'sortOrder', 'defaultItem', 'published', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['name', 'slug', 'iconKey', 'accentHex', 'sortOrder', 'defaultItem', 'published', 'createdAt', 'updatedAt']) &&
                        isValidCategory(incoming()) &&
-                       isAdmin();
+                       hasPermission('manage_content');
 
       allow update: if isSignedIn() &&
                        isValidId(categoryId) &&
                        isValidCategory(incoming()) &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'slug', 'iconKey', 'accentHex', 'sortOrder', 'defaultItem', 'published', 'updatedAt']) &&
-                       isAdmin();
+                       hasPermission('manage_content');
 
-      allow delete: if isSignedIn() && isValidId(categoryId) && isAdmin();
+      allow delete: if isSignedIn() && isValidId(categoryId) && hasPermission('manage_content');
     }
 
     // --- Shared Catalog: Websites ---
     match /websites/{websiteId} {
-      allow get: if isValidId(websiteId) && isSignedIn() && ((resource != null && existing().published == true) || isAdmin());
-      allow list: if isSignedIn() && (resource.data.published == true || isAdmin());
+      allow get: if isValidId(websiteId) && isSignedIn() && ((resource != null && existing().published == true) || hasAdminPanelAccess());
+      allow list: if isSignedIn() && (resource.data.published == true || hasAdminPanelAccess());
 
       allow create: if isSignedIn() &&
                        isValidId(websiteId) &&
                        incoming().keys().hasAll(['name', 'description', 'url', 'categoryId', 'accentHex', 'featured', 'trending', 'published', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['name', 'description', 'url', 'categoryId', 'logoUrl', 'accentHex', 'featured', 'trending', 'published', 'createdAt', 'updatedAt']) &&
                        isValidWebsite(incoming()) &&
-                       isAdmin() &&
+                       hasPermission('manage_content') &&
                        existsAfter(/databases/$(database)/documents/categories/$(incoming().categoryId));
 
       allow update: if isSignedIn() &&
@@ -181,16 +233,16 @@ service cloud.firestore {
                        isValidWebsite(incoming()) &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'url', 'categoryId', 'logoUrl', 'accentHex', 'featured', 'trending', 'published', 'updatedAt']) &&
-                       isAdmin() &&
+                       hasPermission('manage_content') &&
                        existsAfter(/databases/$(database)/documents/categories/$(incoming().categoryId));
 
-      allow delete: if isSignedIn() && isValidId(websiteId) && isAdmin();
+      allow delete: if isSignedIn() && isValidId(websiteId) && hasPermission('manage_content');
     }
 
-    // --- Registered Users (PII-isolated) ---
+    // --- Registered Users (PII-isolated; zero client-writable RBAC fields) ---
     match /users/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isValidId(userId) && (isOwner(userId) || hasPermission('manage_users'));
+      allow list: if hasPermission('manage_users');
 
       allow create: if isOwner(userId) &&
                        isValidId(userId) &&
@@ -210,16 +262,19 @@ service cloud.firestore {
                          (isOwner(userId) &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'totalVisits', 'lastActiveAt', 'updatedAt']) &&
                           incoming().totalVisits >= existing().totalVisits) ||
-                         (isAdmin() &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'adminNotes', 'updatedAt']))
+                         (userId != request.auth.uid &&
+                          existing().email != 'sayamlalharvans@gmail.com' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'adminNotes', 'updatedAt']) &&
+                          hasPermission('manage_users') &&
+                          (isSuperAdmin() || !exists(adminDocPath(userId))))
                        );
 
       allow delete: if false;
 
       // Per-user favourites
       match /favourites/{websiteId} {
-        allow get: if isValidId(websiteId) && (isOwner(userId) || isAdmin());
-        allow list: if isOwner(userId) || isAdmin();
+        allow get: if isValidId(websiteId) && (isOwner(userId) || hasPermission('manage_users'));
+        allow list: if isOwner(userId) || hasPermission('manage_users');
 
         allow create: if isOwner(userId) &&
                          isValidId(websiteId) &&
@@ -235,8 +290,8 @@ service cloud.firestore {
 
       // Per-user recent visits
       match /visits/{websiteId} {
-        allow get: if isValidId(websiteId) && (isOwner(userId) || isAdmin());
-        allow list: if isOwner(userId) || isAdmin();
+        allow get: if isValidId(websiteId) && (isOwner(userId) || hasPermission('manage_users'));
+        allow list: if isOwner(userId) || hasPermission('manage_users');
 
         allow create: if isOwner(userId) &&
                          isValidId(websiteId) &&
@@ -258,35 +313,21 @@ service cloud.firestore {
       }
     }
 
-    // --- Admin Authorization Registry (No self-assignment) ---
+    // --- Admin & Moderator Authorization Registry ---
+    // ALL client-side writes are strictly forbidden (even for Super Admins).
+    // Privileged role changes must go through the trusted Firebase Admin SDK backend
+    // (Cloud Functions), which verifies ID tokens, enforces last-Super-Admin protection,
+    // updates Auth custom claims, and writes an atomic role-change audit log.
     match /admins/{adminUid} {
-      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
-      allow list: if isAdmin();
-
-      allow create: if isSignedIn() &&
-                       isValidId(adminUid) &&
-                       incoming().uid == adminUid &&
-                       incoming().grantedByUid == request.auth.uid &&
-                       incoming().keys().hasAll(['uid', 'email', 'displayName', 'roleLabel', 'grantedByUid', 'createdAt']) &&
-                       incoming().keys().hasOnly(['uid', 'email', 'displayName', 'roleLabel', 'grantedByUid', 'createdAt']) &&
-                       isValidAdminRecord(incoming()) &&
-                       isAdmin();
-
-      allow update: if isSignedIn() &&
-                       isValidId(adminUid) &&
-                       isValidAdminRecord(incoming()) &&
-                       incoming().uid == existing().uid &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'roleLabel']) &&
-                       isAdmin();
-
-      allow delete: if isSignedIn() && isValidId(adminUid) && adminUid != request.auth.uid && isAdmin();
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create, update, delete: if false;
     }
 
     // --- Real-Time In-App Notifications ---
     match /notifications/{notificationId} {
-      allow get: if isValidId(notificationId) && isSignedIn() && ((resource != null && existing().active == true) || isAdmin());
-      allow list: if isSignedIn() && (resource.data.active == true || isAdmin());
+      allow get: if isValidId(notificationId) && isSignedIn() && ((resource != null && existing().active == true) || hasAdminPanelAccess());
+      allow list: if isSignedIn() && (resource.data.active == true || hasAdminPanelAccess());
 
       allow create: if isSignedIn() &&
                        isValidId(notificationId) &&
@@ -294,7 +335,7 @@ service cloud.firestore {
                        incoming().keys().hasAll(['title', 'message', 'severity', 'active', 'createdByUid', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['title', 'message', 'severity', 'actionUrl', 'active', 'createdByUid', 'createdAt', 'updatedAt']) &&
                        isValidNotification(incoming()) &&
-                       isAdmin();
+                       hasPermission('manage_notifications');
 
       allow update: if isSignedIn() &&
                        isValidId(notificationId) &&
@@ -302,15 +343,15 @@ service cloud.firestore {
                        incoming().createdByUid == existing().createdByUid &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'message', 'severity', 'actionUrl', 'active', 'updatedAt']) &&
-                       isAdmin();
+                       hasPermission('manage_notifications');
 
-      allow delete: if isSignedIn() && isValidId(notificationId) && isAdmin();
+      allow delete: if isSignedIn() && isValidId(notificationId) && hasPermission('manage_notifications');
     }
 
     // --- Global App Settings ---
     match /app_settings/{settingId} {
-      allow get: if isValidId(settingId) && isSignedIn() && (settingId == 'global' || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isValidId(settingId) && isSignedIn() && (settingId == 'global' || hasAdminPanelAccess());
+      allow list: if hasAdminPanelAccess();
 
       allow create: if isSignedIn() &&
                        isValidId(settingId) &&
@@ -318,30 +359,32 @@ service cloud.firestore {
                        incoming().keys().hasAll(['appName', 'tagline', 'welcomeMessage', 'announcementBanner', 'announcementEnabled', 'maintenanceMode', 'maintenanceMessage', 'updatedByUid', 'updatedAt']) &&
                        incoming().keys().hasOnly(['appName', 'tagline', 'welcomeMessage', 'announcementBanner', 'announcementEnabled', 'maintenanceMode', 'maintenanceMessage', 'updatedByUid', 'updatedAt']) &&
                        isValidAppSettings(incoming()) &&
-                       isAdmin();
+                       hasPermission('manage_settings');
 
       allow update: if isSignedIn() &&
                        isValidId(settingId) &&
                        isValidAppSettings(incoming()) &&
                        incoming().updatedByUid == request.auth.uid &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['appName', 'tagline', 'welcomeMessage', 'announcementBanner', 'announcementEnabled', 'maintenanceMode', 'maintenanceMessage', 'updatedByUid', 'updatedAt']) &&
-                       isAdmin();
+                       hasPermission('manage_settings');
 
       allow delete: if false;
     }
 
-    // --- Immutable Admin Activity Logs ---
+    // --- Immutable Admin Activity & Role-Change Audit Logs ---
+    // Role-change logs (targetType == 'admin' and ROLE_*/ADMIN_*/PERMISSIONS_*/SUPER_ADMIN_* actions)
+    // can ONLY be written by the trusted Firebase Admin SDK backend.
     match /activity_logs/{logId} {
-      allow get: if isValidId(logId) && isAdmin();
-      allow list: if isAdmin();
+      allow get: if isValidId(logId) && hasPermission('view_logs');
+      allow list: if hasPermission('view_logs');
 
       allow create: if isSignedIn() &&
                        isValidId(logId) &&
                        incoming().adminUid == request.auth.uid &&
                        incoming().keys().hasAll(['adminUid', 'adminEmail', 'action', 'targetType', 'targetId', 'summary', 'createdAt']) &&
-                       incoming().keys().hasOnly(['adminUid', 'adminEmail', 'action', 'targetType', 'targetId', 'summary', 'createdAt']) &&
-                       isValidActivityLog(incoming()) &&
-                       isAdmin();
+                       incoming().keys().hasOnly(['adminUid', 'adminEmail', 'adminRole', 'action', 'targetType', 'targetId', 'summary', 'createdAt']) &&
+                       isValidClientActivityLog(incoming()) &&
+                       hasAdminPanelAccess();
 
       allow update, delete: if false;
     }

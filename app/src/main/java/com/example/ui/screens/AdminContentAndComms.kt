@@ -59,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.firebase.ActivityLogModel
+import com.example.data.firebase.AdminRole
 import com.example.data.firebase.AppSettingsModel
 import com.example.data.firebase.CategoryModel
 import com.example.data.firebase.FirebaseConstants
@@ -659,23 +660,47 @@ internal fun AdminActivityLogsSection(
 @Composable
 internal fun AdminLogRowCard(log: ActivityLogModel) {
     val accent = when {
-        log.action.contains("DELETE") || log.action.contains("SUSPEND") || log.action.contains("REVOKE") -> SkyRose
-        log.action.contains("CREATE") || log.action.contains("GRANT") || log.action.contains("INIT") -> SkySuccess
+        log.action == "ROLE_PROMOTED" || log.action == "SUPER_ADMIN_BOOTSTRAPPED" ||
+            log.action.contains("CREATE") || log.action.contains("GRANT") || log.action.contains("INIT") -> SkySuccess
+        log.action == "ROLE_REVOKED" || log.action == "ROLE_DEMOTED" ||
+            log.action.contains("DELETE") || log.action.contains("SUSPEND") || log.action.contains("REVOKE") -> SkyRose
+        log.action == "PERMISSIONS_UPDATED" -> SoftBlueAccent
         else -> SoftBlueAccent
     }
     SkyGlassCard(shape = RoundedCornerShape(16.dp), accentColor = accent) {
-        Column(modifier = Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(modifier = Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 AdminStatusPill(log.action, accent)
-                Text(formatTimestamp(log.createdAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = formatTimestamp(log.createdAt),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (!log.previousRole.isNullOrBlank() && !log.newRole.isNullOrBlank()) {
+                val prevLabel = AdminRole.fromKey(log.previousRole).displayName
+                val nextLabel = AdminRole.fromKey(log.newRole).displayName
+                AdminStatusPill("$prevLabel → $nextLabel", accent)
             }
             Text(log.summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+            if (!log.reason.isNullOrBlank()) {
+                Text(
+                    text = "Reason: ${log.reason}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            val targetInfo = log.targetEmail?.takeIf { it.isNotBlank() }?.let { "Target $it" }
+                ?: "${log.targetType}/${log.targetId}"
             Text(
-                text = "By ${log.adminEmail} • ${log.targetType}/${log.targetId}",
+                text = "By ${log.adminEmail} • $targetInfo",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
